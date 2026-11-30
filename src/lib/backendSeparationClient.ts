@@ -59,6 +59,7 @@ export type BackendJob = {
   result_metadata: {
     projectId?: string;
     analysisUrl?: string;
+    segmentsManifestUrl?: string;
     stems?: Partial<Record<StemName, { url?: string; sampleRate?: number; channels?: number; frames?: number }>>;
   };
 };
@@ -77,6 +78,166 @@ type BackendProject = {
   project: { id: string };
   stems: ProjectStem[];
 };
+
+export type BackendSegmentManifestEntry = {
+  segmentId: string;
+  projectId: string;
+  jobId: string;
+  segmentIndex: number;
+  barNumber: number | null;
+  startSample: number;
+  endSample: number;
+  startTime: number;
+  endTime: number;
+  durationSeconds: number;
+  sampleRate: number;
+  channels: number;
+  frameCount: number;
+  audioFormat: string;
+  status: string;
+  stems: Partial<Record<StemName, {
+    url?: string;
+    sampleRate?: number;
+    channels?: number;
+    frameCount?: number;
+    audioFormat?: string;
+  }>>;
+};
+
+/**
+ * Rebuild the same four-bar playback blocks used by live `segment.ready`
+ * events from the durable project manifest. WebSocket events are transient;
+ * this manifest is the recovery source after a reconnect or missed event.
+ */
+export function sectionsFromSegmentManifest(
+  entries: BackendSegmentManifestEntry[],
+  projectId: string,
+  jobId: string,
+  sampleRate: number,
+  channels: number,
+  totalFrames: number,
+): SeparatedSection[] {
+  if (!entries.length || !Number.isSafeInteger(sampleRate) || sampleRate <= 0 ||
+    !Number.isSafeInteger(channels) || channels < 1 || channels > 2 ||
+    !Number.isSafeInteger(totalFrames) || totalFrames <= 0) {
+    throw new Error("Completed project segment manifest is empty or has invalid audio metadata.");
+  }
+
+  const ordered = entries.filter((entry) => entry.jobId === jobId)
+    .slice().sort((left, right) => left.segmentIndex - right.segmentIndex);
+  if (!ordered.length) throw new Error("Completed job has no segments in its project manifest.");
+
+  const segments = ordered.map((entry): SeparatedSection => {
+    const frames = entry.endSample - entry.startSample;
+    if (entry.projectId !== projectId || entry.status !== "READY" ||
+      !Number.isSafeInteger(entry.segmentIndex) || entry.segmentIndex < 0 ||
+      !entry.segmentId || entry.audioFormat !== "wav" ||
+      entry.sampleRate !== sampleRate || entry.channels !== channels ||
+      !Number.isSafeInteger(entry.startSample) || !Number.isSafeInteger(entry.endSample) ||
+      entry.startSample < 0 || frames <= 0 || entry.frameCount !== frames ||
+      entry.startTime !== entry.startSample / sampleRate ||
+      entry.endTime !== entry.endSample / sampleRate ||
+      Math.abs(entry.durationSeconds - frames / sampleRate) > 1 / sampleRate) {
+      throw new Error(`Segment ${entry.segmentId || entry.segmentIndex} has invalid timeline metadata.`);
+    }
+
+    const serverStems: NonNullable<SeparatedSection["serverStems"]> = {};
+    for (const stem of STEM_NAMES) {
+      const descriptor = entry.stems?.[stem];
+      if (!descriptor?.url || descriptor.audioFormat !== "wav" ||
+        descriptor.sampleRate !== sampleRate || descriptor.channels !== channels ||
+        descriptor.frameCount !== frames) {
+        throw new Error(`Segment ${entry.segmentId} is missing a valid ${stem} asset.`);
+      }
+      serverStems[stem] = {
+        parts: [{
+          url: apiUrl(descriptor.url), sampleRate, channels, frames,
+          startSample: entry.startSample, endSample: entry.endSample, audioFormat: "wav",
+        }],
+        sampleRate, channels, frames, audioFormat: "wav",
+      };
+    }
+
+    const barNumber = entry.barNumber;
+    return {
+      id: entry.segmentId,
+      index: entry.segmentIndex,
+      startBar: barNumber ?? 0,
+      endBar: barNumber === null ? 0 : barNumber + 1,
+      startTime: entry.startTime,
+      endTime: entry.endTime,
+      startSample: entry.startSample,
+      endSample: entry.endSample,
+      sampleRate,
+      kind: barNumber === null ? "pickup" : "bars",
+      serverStems,
+      stems: { drums: [], bass: [], other: [], vocals: [] },
+    };
+  });
+
+  let nextSample = 0;
+  segments.forEach((segment, index) => {
+    if (segment.index !== index || segment.startSample !== nextSample) {
+      throw new Error(`Project segment manifest has a missing, duplicate, or overlapping range at index ${index}.`);
+    }
+    nextSample = segment.endSample;
+  });
+  if (nextSample !== totalFrames) {
+    throw new Error(`Project segment manifest covers ${nextSample} of ${totalFrames} source frames.`);
+  }
+
+  const sections: SeparatedSection[] = [];
+  const firstBarNumber = segments.find((segment) => segment.kind !== "pickup")?.startBar ?? null;
+  const grouped = new Map<number, SeparatedSection[]>();
+  for (const segment of segments) {
+    if (segment.kind === "pickup" || firstBarNumber === null) {
+      sections.push(segment);
+      continue;
+    }
+    const groupKey = Math.floor((segment.startBar - firstBarNumber) / 4);
+    const group = grouped.get(groupKey) ?? [];
+    group.push(segment);
+    grouped.set(groupKey, group);
+  }
+
+  for (const group of grouped.values()) {
+    const first = group[0];
+    const last = group[group.length - 1];
+    let boundary = first.startSample;
+    for (const segment of group) {
+      if (segment.startSample !== boundary) {
+        throw new Error(`Project segment group is not contiguous at ${segment.id}.`);
+      }
+      boundary = segment.endSample;
+    }
+    const serverStems: NonNullable<SeparatedSection["serverStems"]> = {};
+    for (const stem of STEM_NAMES) {
+      const parts = group.flatMap((segment) => segment.serverStems![stem]!.parts);
+      serverStems[stem] = {
+        parts,
+        sampleRate,
+        channels,
+        frames: parts.reduce((sum, part) => sum + part.frames, 0),
+        audioFormat: "wav",
+      };
+    }
+    sections.push({
+      id: `block-${first.startSample}-${last.endSample}`,
+      index: first.index,
+      startBar: first.startBar,
+      endBar: last.endBar,
+      startTime: first.startTime,
+      endTime: last.endTime,
+      startSample: first.startSample,
+      endSample: last.endSample,
+      sampleRate,
+      kind: first.kind,
+      serverStems,
+      stems: { drums: [], bass: [], other: [], vocals: [] },
+    });
+  }
+  return sections.sort((left, right) => left.startSample - right.startSample);
+}
 
 type BackendProjectDetails = {
   project: { id: string; name: string };
@@ -440,22 +601,29 @@ export async function fetchSuccessfulJobAudio(
   if (job.status !== "SUCCEEDED") throw new Error(`Separation job is ${job.status.toLowerCase()}.`);
   const projectId = job.result_metadata?.projectId;
   const analysisPath = job.result_metadata?.analysisUrl;
-  if (!projectId || projectId !== job.project_id || !analysisPath) {
-    throw new Error("Successful job metadata is missing its matching project ID or analysisUrl.");
+  const manifestPath = job.result_metadata?.segmentsManifestUrl;
+  if (!projectId || projectId !== job.project_id || !analysisPath || !manifestPath) {
+    throw new Error("Successful job metadata is missing its matching project ID, analysisUrl, or segmentsManifestUrl.");
   }
-  const [projectResponse, analysisResponse] = await Promise.all([
+  const [projectResponse, analysisResponse, manifestResponse] = await Promise.all([
     fetcher(apiUrl(`projects/${encodeURIComponent(projectId)}`), { signal }),
     fetcher(apiUrl(analysisPath), { signal }),
+    fetcher(apiUrl(manifestPath), { signal }),
   ]);
   const project = await responseJson<BackendProject>(projectResponse, "Could not load project metadata");
   const grid = await responseJson<BeatGrid>(analysisResponse, "Could not load the saved beat grid");
+  const manifest = await responseJson<BackendSegmentManifestEntry[]>(manifestResponse, "Could not load the completed segment manifest");
   if (project.project.id !== projectId || grid.projectId !== projectId || grid.jobId !== job.id ||
     grid.audio.samplePositionUnit !== "frames") {
     throw new Error("Project, job, and analysis metadata do not describe the same source timeline.");
   }
-  // The WebSocket segment.ready events carry server-owned audio URLs.
-  // Finalization retrieves only project/beat-grid metadata, never full stems.
-  return { grid, sections: Object.values(getProjectState().completedSections) };
+  // segment.ready events are useful for progressive UI updates but are not
+  // durable. Rebuild the final section set from the server manifest so a
+  // reconnect or early WebSocket event cannot leave part of the song missing.
+  const sections = sectionsFromSegmentManifest(
+    manifest, projectId, job.id, grid.audio.sampleRate, grid.audio.channels, grid.audio.frames,
+  );
+  return { grid, sections };
 }
 
 async function loadSuccessfulJob(job: BackendJob, signal?: AbortSignal): Promise<SeparatedSection[]> {
