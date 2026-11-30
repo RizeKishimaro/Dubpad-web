@@ -19,6 +19,7 @@ import {
   buildSectionSchedule,
   decodeStemWav,
   fetchSuccessfulJobAudio,
+  type BackendSegmentManifestEntry,
   type BackendJob,
   type BeatGrid,
 } from "../src/lib/backendSeparationClient";
@@ -51,10 +52,51 @@ test("split clip mapping begins at the split source frame and handles rate conve
   });
 });
 
+test("adjacent segment buffers map the shared boundary and late loading to the current timeline", () => {
+  const beforeBoundary = mapTimelineToClipSource({
+    timelinePosition: 0.999,
+    clipStartTime: 0,
+    sourceStartSample: 0,
+    bufferSampleRate: 48_000,
+    bufferLength: 48_000,
+  });
+  const atBoundary = mapTimelineToClipSource({
+    timelinePosition: 1,
+    clipStartTime: 1,
+    sourceStartSample: 0,
+    bufferSampleRate: 48_000,
+    bufferLength: 48_000,
+  });
+  const lateLoadedAt = mapTimelineToClipSource({
+    timelinePosition: 1.25,
+    clipStartTime: 1,
+    sourceStartSample: 0,
+    bufferSampleRate: 48_000,
+    bufferLength: 48_000,
+  });
+
+  expect(beforeBoundary?.sourceOffsetSamples).toBe(47_952);
+  expect(atBoundary?.sourceOffsetSamples).toBe(0);
+  expect(lateLoadedAt?.sourceOffsetSamples).toBe(12_000);
+  expect(lateLoadedAt?.sourceOffsetSeconds).toBe(0.25);
+});
+
 test("source range duration must match timeline within one buffer sample", () => {
   expect(sourceRangeMatchesTimeline(0, 48_000, 0, 1, 48_000)).toBe(true);
   expect(sourceRangeMatchesTimeline(0, 47_000, 0, 1, 48_000)).toBe(false);
   expect(sourceRangeMatchesTimeline(100, 50, 0, 1, 48_000)).toBe(false);
+});
+
+test("timeline deltas map to integer AudioBuffer frames across sample rates", () => {
+  const mapping = mapTimelineToClipSource({
+    timelinePosition: 1 / 44_100,
+    clipStartTime: 0,
+    sourceStartSample: 7,
+    bufferSampleRate: 48_000,
+    bufferLength: 48_000,
+  });
+  expect(mapping?.sourceOffsetSamples).toBe(8);
+  expect(mapping?.sourceOffsetSeconds).toBe(8 / 48_000);
 });
 
 test("source frame offsets are converted to the decoded AudioBuffer sample clock", () => {
@@ -197,7 +239,7 @@ test("one beat segmentation uses beat frame positions and keeps an incomplete fi
   ]);
 });
 
-test("successful job loads analysisUrl and project stem URLs without requesting chunks", async () => {
+test("successful job recovers segments missed by WebSocket from the durable manifest", async () => {
   const projectId = "project-1";
   const jobId = "job-1";
   const stemNames = ["drums", "bass", "other", "vocals"] as const;
@@ -216,6 +258,7 @@ test("successful job loads analysisUrl and project stem URLs without requesting 
     result_metadata: {
       projectId,
       analysisUrl: `/api/v1/jobs/${jobId}/analysis`,
+      segmentsManifestUrl: `/api/v1/projects/${projectId}/segments`,
       stems: Object.fromEntries(stemNames.map((stem) => [stem, { url: stemUrls[stem], sampleRate: 48_000, channels: 1, frames: 8 }])),
     },
   };
@@ -231,24 +274,58 @@ test("successful job loads analysisUrl and project stem URLs without requesting 
     project: { id: projectId },
     stems: stemNames.map((name) => ({ name, audioUrl: stemUrls[name], sampleRate: 48_000, channels: 1, frames: 8, durationSeconds: 8 / 48_000, fileSizeBytes: wav.byteLength })),
   };
+  let manifest: BackendSegmentManifestEntry[] = [0, 1].map((index) => ({
+    segmentId: `segment-${index}`,
+    projectId,
+    jobId,
+    segmentIndex: index,
+    barNumber: index + 1,
+    startSample: index * 4,
+    endSample: (index + 1) * 4,
+    startTime: index * 4 / 48_000,
+    endTime: (index + 1) * 4 / 48_000,
+    durationSeconds: 4 / 48_000,
+    sampleRate: 48_000,
+    channels: 1,
+    frameCount: 4,
+    audioFormat: "wav",
+    status: "READY",
+    stems: Object.fromEntries(stemNames.map((stem) => [stem, {
+      url: `/api/v1/projects/${projectId}/segments/segment-${index}/${stem}`,
+      sampleRate: 48_000,
+      channels: 1,
+      frameCount: 4,
+      audioFormat: "wav",
+    }])),
+  }));
   const requests: string[] = [];
   const fetcher: typeof fetch = async (input) => {
     const path = new URL(String(input)).pathname;
     requests.push(path);
     if (path === `/api/v1/projects/${projectId}`) return Response.json(project);
     if (path === `/api/v1/jobs/${jobId}/analysis`) return Response.json(grid);
+    if (path === `/api/v1/projects/${projectId}/segments`) return Response.json(manifest);
     if (Object.values(stemUrls).includes(path)) return new Response(wav.slice(0), { headers: { "Content-Type": "audio/wav" } });
     return new Response("Not found", { status: 404 });
   };
 
   const loaded = await fetchSuccessfulJobAudio(job, fetcher, undefined, "1bar");
   expect(loaded.grid).toEqual(grid);
-  expect(loaded.sections.map(({ startSample, endSample }) => [startSample, endSample])).toEqual([[0, 4], [4, 8]]);
+  expect(loaded.sections.map(({ startSample, endSample }) => [startSample, endSample])).toEqual([[0, 8]]);
+  expect(loaded.sections[0].serverStems?.drums?.parts.map(({ startSample, endSample }) => [startSample, endSample]))
+    .toEqual([[0, 4], [4, 8]]);
+  expect(loaded.sections[0].serverStems?.vocals?.frames).toBe(8);
   expect(requests).toContain(`/api/v1/jobs/${jobId}/analysis`);
-  for (const url of Object.values(stemUrls)) expect(requests).toContain(url);
+  expect(requests).toContain(`/api/v1/projects/${projectId}/segments`);
   expect(requests.sort()).toEqual([
     `/api/v1/jobs/${jobId}/analysis`,
     `/api/v1/projects/${projectId}`,
-    ...Object.values(stemUrls),
+    `/api/v1/projects/${projectId}/segments`,
   ].sort());
+
+  // A successful-job recovery must reject a partial manifest instead of
+  // silently presenting a shorter arrangement as the complete song.
+  manifest = manifest.slice(0, 1);
+  await expect(fetchSuccessfulJobAudio(job, fetcher, undefined, "1bar"))
+    .rejects.toThrow("covers 4 of 8 source frames");
 });

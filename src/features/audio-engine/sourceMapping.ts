@@ -37,8 +37,10 @@ export function mapTimelineToClipSource({
     return null;
   }
 
-  const sourceOffsetSamples = sourceStartSample +
-    Math.max(0, timelinePosition - clipStartTime) * bufferSampleRate;
+  const relativeFrames = Math.round(
+    Math.max(0, timelinePosition - clipStartTime) * bufferSampleRate,
+  );
+  const sourceOffsetSamples = Math.round(sourceStartSample) + relativeFrames;
   if (sourceOffsetSamples < 0) return null;
 
   return {

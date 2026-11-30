@@ -45,6 +45,22 @@ type BufferPreparationLog = {
   preparationMs: number;
 };
 
+type SourceStartLog = {
+  clipId: string;
+  stem: string;
+  sectionId: string;
+  globalTimelinePosition: number;
+  audioContextTimeAtStartCall: number;
+  scheduledAudioContextTime: number;
+  scheduledLeadMs: number;
+  sourceOffsetSeconds: number;
+  sourceOffsetSamples: number;
+  bufferSampleRate: number;
+  bufferFrames: number;
+  bufferDurationSeconds: number;
+  startArguments: number[];
+};
+
 declare global {
   interface Window {
     __SONICLAB_E2E__?: {
@@ -96,6 +112,7 @@ test("import, separate, and keep stems aligned in Firefox Web Audio", async ({ p
   const failedRequests: string[] = [];
   const sourceSchedules: TimingLog[] = [];
   const bufferPreparations: BufferPreparationLog[] = [];
+  const successfulSourceStarts: SourceStartLog[] = [];
 
   page.on("console", (message) => {
     if (message.type() === "error") consoleErrors.push(message.text());
@@ -119,6 +136,11 @@ test("import, separate, and keep stems aligned in Firefox Web Audio", async ({ p
     if (text.includes(preparationPrefix)) {
       void message.args()[1]?.jsonValue().then((value) => {
         bufferPreparations.push(value as BufferPreparationLog);
+      });
+    }
+    if (text.includes("[Audio timing] source.start called")) {
+      void message.args()[1]?.jsonValue().then((value) => {
+        successfulSourceStarts.push(value as SourceStartLog);
       });
     }
   });
@@ -231,6 +253,7 @@ test("import, separate, and keep stems aligned in Firefox Web Audio", async ({ p
 
   await expect.poll(() => sourceSchedules.filter((entry) => entry.stem).length)
     .toBeGreaterThanOrEqual(4);
+  await expect.poll(() => successfulSourceStarts.length).toBeGreaterThanOrEqual(4);
   await expect.poll(() => page.evaluate(
     () => window.__SONICLAB_E2E__!.snapshot().transport.playingClipIds.length,
   )).toBeGreaterThanOrEqual(4);
@@ -311,6 +334,7 @@ test("import, separate, and keep stems aligned in Firefox Web Audio", async ({ p
 
   // Pause/resume the global transport and seek with all four native sources
   // active. This calls the actual AudioEngine in the browser, not a mock.
+  const sourceStartCountBeforeArrangement = successfulSourceStarts.length;
   await page.evaluate(() => window.__SONICLAB_E2E__!.playArrangement(0));
   await expect.poll(async () => page.evaluate(
     () => window.__SONICLAB_E2E__!.snapshot().transport.playingClipIds.length,
@@ -318,6 +342,8 @@ test("import, separate, and keep stems aligned in Firefox Web Audio", async ({ p
   await expect.poll(() => page.evaluate(
     () => window.__SONICLAB_E2E__!.snapshot().audioDiagnostics?.activeSourceCount ?? 0,
   )).toBeGreaterThanOrEqual(4);
+  await expect.poll(() => successfulSourceStarts.length)
+    .toBeGreaterThanOrEqual(sourceStartCountBeforeArrangement + 4);
   const simultaneousSchedules = sourceSchedules.slice(-4);
   expect(simultaneousSchedules.map((entry) => entry.stem).sort()).toEqual(
     ["bass", "drums", "other", "vocals"],
@@ -326,6 +352,23 @@ test("import, separate, and keep stems aligned in Firefox Web Audio", async ({ p
     expect(entry.playbackRate).toBe(1);
     expect(entry.scheduledSourceStartTime)
       .toBe(simultaneousSchedules[0].scheduledSourceStartTime);
+  }
+  const simultaneousStarts = successfulSourceStarts.slice(-4);
+  expect(simultaneousStarts.map((entry) => entry.stem).sort()).toEqual(
+    ["bass", "drums", "other", "vocals"],
+  );
+  const scheduledStarts = simultaneousStarts.map((entry) => entry.scheduledAudioContextTime);
+  const interStemScheduleDifferenceMs = (Math.max(...scheduledStarts) - Math.min(...scheduledStarts)) * 1000;
+  expect(interStemScheduleDifferenceMs,
+    `measured inter-stem scheduled source start difference: ${interStemScheduleDifferenceMs} ms`)
+    .toBe(0);
+  for (const entry of simultaneousStarts) {
+    expect(entry.startArguments[0]).toBe(entry.scheduledAudioContextTime);
+    expect(entry.startArguments[1]).toBe(entry.sourceOffsetSeconds);
+    expect(entry.bufferFrames).toBeGreaterThan(0);
+    expect(entry.bufferSampleRate).toBeGreaterThan(0);
+    expect(entry.bufferDurationSeconds).toBeGreaterThan(0);
+    expect(entry.scheduledLeadMs).toBeGreaterThanOrEqual(0);
   }
 
   await page.getByRole("button", { name: "DRUMS mute" }).click();
