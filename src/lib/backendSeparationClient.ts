@@ -227,13 +227,13 @@ export function buildSectionSchedule(
     !Number.isInteger(beatsPerBar) || beatsPerBar <= 0) {
     throw new Error("Invalid source timeline for section generation.");
   }
-  // Arrangement construction is gated on the completed whole-song drum grid.
-  // A missing downbeat sequence is not repaired from a guessed BPM or chunk timing.
+  // Arrangement construction is gated on completed browser-side whole-song analysis.
+  // A missing downbeat sequence is never repaired from a guessed BPM or chunk timing.
   if (downbeatSamples.length === 0) {
-    throw new Error("Whole-song drum downbeat analysis must complete before sectioning stems.");
+    throw new Error("Whole-song browser downbeat analysis must complete before sectioning stems.");
   }
   if (segmentSize === "beat" && beatSamples.length === 0) {
-    throw new Error("Whole-song drum beat analysis must complete before beat sectioning stems.");
+    throw new Error("Whole-song browser beat analysis must complete before beat sectioning stems.");
   }
   const sourceBoundaries = segmentSize === "beat"
     ? beatSamples
