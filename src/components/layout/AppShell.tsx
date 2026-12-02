@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
   getClipState,
-  restoreClipSnapshot,
   registerSectionClips,
   resetClips,
   setClipStartTime,
@@ -9,23 +8,22 @@ import {
 } from "../../stores/clip.store";
 
 import { AudioImportScreen } from "../../features/audio-import/components/AudioImportScreen";
+import { analyzeAudio } from "../../features/audio-analysis/analysisClient";
 import { audioEngine } from "../../features/audio-engine/AudioEngine";
 import { getAudioContext } from "../../features/audio-engine/AudioContextManager";
 import { API_BASE_URL } from "../../lib/api";
-import { changeArrangementSegmentSize, recoverBackendJob, restoreLastServerProject, startBackendSeparationFromFile } from "../../lib/backendSeparationClient";
+import { restoreLastServerProject, segmentLoadedStemsAtDownbeats, startBackendSeparationFromFile } from "../../lib/backendSeparationClient";
 import { getTransportSnapshot } from "../../stores/transport.store";
 import type { SeparatedSection } from "../../features/stem-separation/separationScheduler";
 import {
   setArrangementSections,
   setImportedAudio,
-  setProjectError,
   setProjectStatus,
   setServerSaveStatus,
+  setClientAnalysisTimeline,
   getProjectState,
-  restoreProjectSnapshot,
   useProjectStoreSelector,
 } from "../../stores/project.store";
-import { loadLocalProject } from "../../lib/localProjectStore";
 
 import { SongCanvas } from "../../features/song-canvas/components/SongCanvas";
 import { getArrangementRenderCount } from "../../features/song-canvas/components/arrangementMetrics";
@@ -83,6 +81,7 @@ export function AppShell() {
   }));
 
   const cancelCurrentJob = useRef<(() => void) | null>(null);
+  const cancelCurrentAnalysis = useRef<(() => void) | null>(null);
   const activeImport = useRef(0);
   const [processingMessage, setProcessingMessage] = useState("");
   const [processingProgress, setProcessingProgress] = useState<number | null>(null);
@@ -90,6 +89,7 @@ export function AppShell() {
   useEffect(() => () => {
     activeImport.current++;
     cancelCurrentJob.current?.();
+    cancelCurrentAnalysis.current?.();
     audioEngine.stop();
   }, []);
 
@@ -148,62 +148,16 @@ export function AppShell() {
     project.timelineCorrections, project.beatSnapMode, project.downbeatPhaseOffsetSamples,
     project.segmentSize, project.sections, project.status]);
 
+  // Audio and project recovery use the backend only. No browser database is
+  // opened or written during startup; decoded PCM remains in memory.
   useEffect(() => {
-    let cancelled = false;
     const recoveryController = new AbortController();
-    void (async () => {
-      try {
-        if (await restoreLastServerProject(recoveryController.signal) || cancelled) return;
-      } catch (error) {
-        if (!recoveryController.signal.aborted) console.warn("Could not restore the server project; checking legacy local data", error);
+    void restoreLastServerProject(recoveryController.signal).catch((error: unknown) => {
+      if (!recoveryController.signal.aborted) {
+        console.warn("Could not restore the server project", error);
       }
-      const saved = await loadLocalProject();
-      if (!saved || cancelled || getProjectState().file) return;
-      const file = new File([saved.project.file], saved.project.fileName, { type: saved.project.fileType });
-      const audio = await getAudioContext().decodeAudioData(await file.arrayBuffer());
-      if (cancelled || getProjectState().file) return;
-      const restoredState = {
-        ...saved.project.state,
-        backendProjectId: null,
-        serverSaveStatus: "idle" as const,
-        segmentSize: saved.project.state.segmentSize ?? "4bars" as const,
-        status: saved.sections.length ? "ready" as const : "imported" as const,
-      };
-      restoreProjectSnapshot(file, audio, restoredState, saved.sections);
-      restoreClipSnapshot(saved.project.clips);
-      const expectedEndSample = saved.project.state.sections.at(-1)?.endSample;
-      const savedSectionsCoverTimeline = saved.sections.length > 0 && saved.sections[0].startSample === 0 &&
-        saved.sections.at(-1)?.endSample === expectedEndSample &&
-        saved.sections.every((section, index) => index === 0 || saved.sections[index - 1].endSample === section.startSample);
-      const needsDefaultFourBarRegroup = savedSectionsCoverTimeline &&
-        saved.project.state.masterTimeline !== null && saved.project.state.masterTimeline !== undefined &&
-        saved.project.state.segmentSize === undefined;
-      let regroupedOnRestore = false;
-      if (needsDefaultFourBarRegroup) {
-        try {
-          await changeArrangementSegmentSize("4bars", true);
-          regroupedOnRestore = true;
-        } catch (error) {
-          console.warn("Could not convert saved sections to four-bar segments", error);
-        }
-      }
-      if (!regroupedOnRestore) {
-        for (const section of saved.sections) audioEngine.prepareSection(section);
-        for (const section of saved.sections) registerSectionClips(section);
-      }
-      const hasCompleteLocalStemSet = saved.project.state.sections.length > 0 &&
-        saved.sections.length >= saved.project.state.sections.length;
-      if (saved.project.backendJobId && !hasCompleteLocalStemSet) {
-        void recoverBackendJob(saved.project.backendJobId, recoveryController.signal)
-          .catch((error: unknown) => {
-            if (recoveryController.signal.aborted) return;
-            const message = error instanceof Error ? error.message : String(error);
-            setProjectError(`Could not restore backend stems and beat grid: ${message}`);
-            console.warn("Could not restore backend stems and beat grid", error);
-          });
-      }
-    })().catch((error: unknown) => console.warn("Could not restore DubPad project", error));
-    return () => { cancelled = true; recoveryController.abort(); };
+    });
+    return () => recoveryController.abort();
   }, []);
 
   useEffect(() => {
@@ -316,6 +270,8 @@ export function AppShell() {
     const importId = ++activeImport.current;
     cancelCurrentJob.current?.();
     cancelCurrentJob.current = null;
+    cancelCurrentAnalysis.current?.();
+    cancelCurrentAnalysis.current = null;
     audioEngine.stop();
     audioEngine.clearPreparedBuffers();
     resetClips();
@@ -328,17 +284,9 @@ export function AppShell() {
     void (async () => {
       const audio = await getAudioContext().decodeAudioData(await file.arrayBuffer());
       if (activeImport.current !== importId || controller.signal.aborted) return;
-      return startBackendSeparationFromFile(file, audio, "drums_first", {
+      return startBackendSeparationFromFile(file, audio, {
       onProgress: (event) => {
         if (activeImport.current !== importId) return;
-        if (event.event === "stem.completed") {
-          setProcessingMessage(`Downloading ${event.stem?.toUpperCase() ?? "completed"} stem…`);
-          return;
-        }
-        if (event.event === "stem.download_failed") {
-          setProcessingMessage(event.message ?? "A completed stem will be loaded after processing finishes.");
-          return;
-        }
         const stage = event.stage ?? event.event ?? event.status ?? "Processing";
         const progress = typeof event.progress === "number" && Number.isFinite(event.progress)
           ? Math.max(0, Math.min(100, event.progress))
@@ -358,11 +306,60 @@ export function AppShell() {
       },
       onComplete: () => {
         if (activeImport.current !== importId) return;
-        setProcessingMessage("Stems and beat grid are ready.");
+        setProcessingMessage("Stems are ready. Detecting beats in this browser…");
         setProcessingProgress(100);
         cancelCurrentJob.current = null;
+        const completedSections = Object.values(getProjectState().completedSections)
+          .sort((left, right) => left.startSample - right.startSample);
+        const sourceSampleRate = completedSections[0]?.sampleRate;
+        const sourceFrameCount = completedSections.reduce(
+          (end, section) => Math.max(end, section.endSample), 0,
+        );
+        if (!sourceSampleRate || sourceFrameCount <= 0) {
+          setProcessingMessage("Stems are ready, but source timeline metadata is unavailable for beat detection.");
+          return;
+        }
+        try {
+          cancelCurrentAnalysis.current = analyzeAudio(audio, audio.sampleRate, 4, {
+            onStatus: (_stage, message) => {
+              if (activeImport.current === importId && !controller.signal.aborted) {
+                setProcessingMessage(`Stems ready · ${message}`);
+              }
+            },
+            onComplete: (analysis) => {
+              cancelCurrentAnalysis.current = null;
+              if (activeImport.current !== importId || controller.signal.aborted) return;
+              try {
+                setClientAnalysisTimeline(analysis, sourceSampleRate, sourceFrameCount);
+                setProcessingMessage("Beat analysis complete. Preparing synchronized stem sections…");
+                void segmentLoadedStemsAtDownbeats(
+                  analysis.downbeats,
+                  sourceSampleRate,
+                  sourceFrameCount,
+                ).then(() => {
+                  if (activeImport.current === importId && !controller.signal.aborted) {
+                    setProcessingMessage("Stems and browser beat analysis are ready.");
+                  }
+                }).catch((error: unknown) => {
+                  if (activeImport.current === importId && !controller.signal.aborted) {
+                    setProcessingMessage(`Stems are ready, but beat-based sections could not be prepared: ${error instanceof Error ? error.message : String(error)}`);
+                  }
+                });
+              } catch (error) {
+                setProcessingMessage(`Stems are ready, but beat markers could not be mapped: ${error instanceof Error ? error.message : String(error)}`);
+              }
+            },
+            onError: (message) => {
+              cancelCurrentAnalysis.current = null;
+              if (activeImport.current !== importId || controller.signal.aborted) return;
+              setProcessingMessage(`Stems are ready, but browser beat detection failed: ${message}`);
+            },
+          });
+        } catch (error) {
+          setProcessingMessage(`Stems are ready, but browser beat detection could not start: ${error instanceof Error ? error.message : String(error)}`);
+        }
       },
-      }, 4, controller.signal);
+      }, controller.signal);
     })().then((handle) => {
       if (!handle) return;
       if (activeImport.current !== importId || controller.signal.aborted) {

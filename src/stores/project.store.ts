@@ -3,7 +3,6 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 
 import type { AnalysisResult } from "../features/audio-analysis/analysisClient";
-import type { BeatAnalysisResult } from "../features/beat-analysis/beatAnalysisClient";
 import type {
   SeparationSection,
   StemName,
@@ -210,6 +209,59 @@ export function setAnalysisResult(analysis: AnalysisResult) {
   });
 }
 
+/** Apply browser detector output to the source-frame timeline without changing separation state. */
+export function setClientAnalysisTimeline(
+  analysis: AnalysisResult,
+  sourceSampleRate: number,
+  sourceFrameCount: number,
+) {
+  if (!Number.isSafeInteger(sourceSampleRate) || sourceSampleRate <= 0 ||
+    !Number.isSafeInteger(sourceFrameCount) || sourceFrameCount <= 0 ||
+    !Number.isFinite(analysis.duration) || analysis.duration <= 0) {
+    throw new Error("Client beat analysis has invalid source audio metadata.");
+  }
+  const toSourceFrame = (seconds: number) => Math.max(
+    0,
+    Math.min(sourceFrameCount, Math.round(seconds * sourceSampleRate)),
+  );
+  const beatSamples = analysis.beats
+    .filter((seconds) => Number.isFinite(seconds) && seconds >= 0 && seconds <= analysis.duration)
+    .map(toSourceFrame);
+  const downbeatSamples = analysis.downbeats
+    .filter((seconds) => Number.isFinite(seconds) && seconds >= 0 && seconds <= analysis.duration)
+    .map(toSourceFrame);
+  const bars = analysis.bars
+    .map((bar) => ({
+      number: bar.number,
+      startSample: toSourceFrame(bar.start),
+      endSample: toSourceFrame(bar.end),
+    }))
+    .filter((bar) => bar.startSample < bar.endSample);
+
+  updateState({
+    analysis,
+    masterTimeline: {
+      originSample: 0,
+      sampleRate: sourceSampleRate,
+      bpm: analysis.bpm,
+      meter: analysis.meter,
+      beatSamples,
+      downbeatSamples,
+      bars,
+    },
+    beatMarkerGrid: {
+      sampleRate: sourceSampleRate,
+      bpm: analysis.bpm,
+      beatSamples,
+      downbeatSamples,
+      engine: "@audio/beat + @audio/mir-downbeat",
+      engineVersion: "client",
+      modelVersion: null,
+      inputStem: "mix",
+    },
+  });
+}
+
 export type TimelineMarkerKind = "beat" | "downbeat";
 
 export function setTimelineMarkerPosition(
@@ -241,102 +293,6 @@ export function setBeatSnapMode(beatSnapMode: BeatSnapMode) {
 export function setDownbeatPhaseOffsetSamples(downbeatPhaseOffsetSamples: number) {
   if (!Number.isSafeInteger(downbeatPhaseOffsetSamples)) return;
   updateState({ downbeatPhaseOffsetSamples });
-}
-
-/** Import backend detector timestamps while keeping the arrangement grid untouched. */
-export function setExternalBeatMarkerGrid(result: BeatAnalysisResult, sourceSampleRate?: number) {
-  const sampleRate = state.masterTimeline?.sampleRate ?? sourceSampleRate;
-  if (!sampleRate) throw new Error("Import audio before applying backend beat analysis.");
-  updateState({
-    beatMarkerGrid: {
-      sampleRate,
-      bpm: result.bpm,
-      beatSamples: result.beats.map((beat) => Math.round(beat.time_seconds * sampleRate)),
-      downbeatSamples: result.downbeats.map((beat) => Math.round(beat.time_seconds * sampleRate)),
-      engine: result.detection_engine,
-      engineVersion: result.engine_version,
-      modelVersion: result.model_version,
-      inputStem: result.input_stem,
-    },
-  });
-}
-
-/** Apply the persisted backend beat grid without converting frame positions through seconds. */
-export function setBackendBeatTimeline(
-  grid: {
-    audio: { sampleRate: number; frames: number };
-    analysis: {
-      bpm: number | null;
-      beatsPerBar: number;
-      engine: string;
-      engineVersion: string | null;
-      modelVersion: string | null;
-      inputStem: string;
-      beats: Array<{ samplePosition: number }>;
-      downbeats: Array<{ samplePosition: number }>;
-    };
-  },
-  sections: SeparatedSection[],
-  segmentSize: ArrangementSegmentSize = "4bars",
-) {
-  const { sampleRate, frames } = grid.audio;
-  if (!Number.isSafeInteger(sampleRate) || sampleRate <= 0 || !Number.isSafeInteger(frames) || frames <= 0) {
-    throw new Error("Backend beat grid has invalid source sample metadata.");
-  }
-  const beatSamples = grid.analysis.beats.map((beat) => beat.samplePosition);
-  const downbeatSamples = grid.analysis.downbeats.map((beat) => beat.samplePosition);
-  const bars = downbeatSamples
-    .filter((sample, index) => Number.isSafeInteger(sample) && sample >= 0 && sample < frames && (index === 0 || sample > downbeatSamples[index - 1]))
-    .map((startSample, index, starts) => ({
-      number: index + 1,
-      startSample,
-      endSample: starts[index + 1] ?? frames,
-    }));
-  const completedById = Object.fromEntries(sections.map((section) => [section.id, section]));
-  updateState({
-    masterTimeline: {
-      originSample: 0,
-      sampleRate,
-      bpm: grid.analysis.bpm,
-      meter: grid.analysis.beatsPerBar,
-      beatSamples,
-      downbeatSamples,
-      bars,
-    },
-    beatMarkerGrid: {
-      sampleRate,
-      bpm: grid.analysis.bpm,
-      beatSamples,
-      downbeatSamples,
-      engine: grid.analysis.engine,
-      engineVersion: grid.analysis.engineVersion ?? "unknown",
-      modelVersion: grid.analysis.modelVersion,
-      inputStem: grid.analysis.inputStem,
-    },
-    sections: sections.map((section) => ({
-      id: section.id,
-      index: section.index,
-      startBar: section.startBar,
-      endBar: section.endBar,
-      startTime: section.startTime,
-      endTime: section.endTime,
-      startSample: section.startSample,
-      endSample: section.endSample,
-      processStartSample: section.startSample,
-      processEndSample: section.endSample,
-      trimStartSample: 0,
-      trimEndSample: section.endSample - section.startSample,
-      duration: section.endTime - section.startTime,
-      chunkIds: [section.id],
-      kind: section.kind ?? (section.startBar === 0 && section.endBar === 0 ? "pickup" : "bars"),
-    })),
-    segmentSize,
-    completedSections: completedById,
-    sectionProgress: Object.fromEntries(sections.map((section) => [section.id, 100])),
-    sectionErrors: {},
-    status: "separating",
-    error: null,
-  });
 }
 
 export function setSegmentSizePreference(segmentSize: ArrangementSegmentSize) {

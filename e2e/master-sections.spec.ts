@@ -58,6 +58,44 @@ test("drum master boundaries recut every stereo stem, including a partial final 
   expect(output.at(-1)?.endSample - output.at(-1)!.startSample).toBe(2);
 });
 
+test("reconstructed sections reproduce the complete stereo stems sample-for-sample", () => {
+  const sourceRanges: Array<[number, number]> = [[0, 5], [5, 9], [9, 13]];
+  const source = sourceRanges.map(([start, end], index) => separated(`source-${index}`, index, start, end));
+  const targetRanges: Array<[number, number]> = [[0, 4], [4, 11], [11, 13]];
+  const targets = targetRanges.map(([start, end], index) => section(`target-${index}`, index, start, end));
+
+  // Binary fractions make the expected Float32 PCM values exactly representable.
+  for (const item of source) {
+    for (const stem of stems) {
+      const stemIndex = stems.indexOf(stem);
+      item.stems[stem] = [0, 1].map((channel) => Float32Array.from(
+        { length: item.endSample - item.startSample },
+        (_, frame) => ((item.startSample + frame) % 8) / 8 + stemIndex / 16 + channel / 32,
+      ));
+    }
+  }
+
+  const output = assembleMasterTimelineSections(source, targets, sampleRate);
+  const expectedFrames = 13;
+  expect(output.reduce((frames, item) => frames + item.endSample - item.startSample, 0)).toBe(expectedFrames);
+  expect(output.at(-1)?.endSample).toBe(expectedFrames);
+
+  for (const stem of stems) {
+    for (let channel = 0; channel < 2; channel++) {
+      const reconstructed = Float32Array.from(output.flatMap((item) => [...item.stems[stem][channel]]));
+      const expected = Float32Array.from(
+        { length: expectedFrames },
+        (_, frame) => frame % 8 / 8 + stems.indexOf(stem) / 16 + channel / 32,
+      );
+      expect(reconstructed).toEqual(expected);
+    }
+  }
+
+  // The reconstructed PCM frame domain and final arrangement endpoint must
+  // describe the same duration, including the short final section.
+  expect(expectedFrames / sampleRate).toBe(output.at(-1)!.endTime);
+});
+
 test("master schedule rejects gaps and source sections with inconsistent stereo lengths", () => {
   expect(() => assembleMasterTimelineSections(
     [separated("source", 0, 0, 10)],
