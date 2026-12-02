@@ -36,6 +36,8 @@ export type BackendJob = {
       sampleRate?: number;
       channels?: number;
       frames?: number;
+      sourceSampleStart?: number;
+      sourceSampleEnd?: number;
       durationSeconds?: number;
       fileSizeBytes?: number;
     }>>;
@@ -48,6 +50,8 @@ type ProjectStem = {
   sampleRate: number;
   channels: number;
   frames: number;
+  sourceSampleStart: number;
+  sourceSampleEnd: number;
   durationSeconds: number;
   fileSizeBytes: number;
 };
@@ -431,6 +435,9 @@ export async function fetchSuccessfulJobAudio(
       typeof stem.sampleRate !== "number" || !Number.isSafeInteger(stem.sampleRate) || stem.sampleRate <= 0 ||
       typeof stem.channels !== "number" || !Number.isSafeInteger(stem.channels) || stem.channels < 1 || stem.channels > 2 ||
       typeof stem.frames !== "number" || !Number.isSafeInteger(stem.frames) || stem.frames <= 0 ||
+      stem.sourceSampleStart !== 0 ||
+      typeof stem.sourceSampleEnd !== "number" || !Number.isSafeInteger(stem.sourceSampleEnd) ||
+      stem.sourceSampleEnd !== stem.frames ||
       typeof stem.durationSeconds !== "number" || !Number.isFinite(stem.durationSeconds) ||
       Math.abs(stem.durationSeconds - stem.frames / stem.sampleRate) > 1 / stem.sampleRate) {
       throw new Error(`Completed job is missing valid full-length ${name} stem metadata.`);
@@ -441,6 +448,8 @@ export async function fetchSuccessfulJobAudio(
       sampleRate: stem.sampleRate,
       channels: stem.channels,
       frames: stem.frames,
+      sourceSampleStart: stem.sourceSampleStart,
+      sourceSampleEnd: stem.sourceSampleEnd,
       durationSeconds: stem.durationSeconds,
       fileSizeBytes: stem.fileSizeBytes ?? 0,
     };
