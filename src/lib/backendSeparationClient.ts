@@ -104,7 +104,7 @@ export async function restoreLastServerProject(signal?: AbortSignal): Promise<bo
   return true;
 }
 
-type BackendStemMetadata = {
+export type BackendStemMetadata = {
   name?: string;
   url?: string;
   sample_rate?: number;
@@ -130,7 +130,7 @@ type BackendEvent = {
 
 export type BackendSeparationCallbacks = {
   onProgress?: (event: BackendEvent) => void;
-  onStemCompleted?: (stem: StemName) => void;
+  onStemCompleted?: (stem: StemName, metadata?: BackendStemMetadata) => void;
   onComplete?: () => void;
   onError?: (error: Error) => void;
 };
@@ -692,6 +692,9 @@ export async function startBackendSeparation(
     try {
       const event = JSON.parse(String(message.data)) as BackendEvent;
       callbacks.onProgress?.(event);
+      if (event.event === "stem.completed" && event.stem && STEM_NAMES.includes(event.stem as StemName)) {
+        callbacks.onStemCompleted?.(event.stem as StemName, event.stem_metadata);
+      }
       if (event.status === "SUCCEEDED") void complete().catch(() => undefined);
       if (event.status === "FAILED" || event.status === "CANCELLED") {
         manualClose = true;
