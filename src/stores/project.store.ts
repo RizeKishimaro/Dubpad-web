@@ -3,7 +3,6 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 
 import type { AnalysisResult } from "../features/audio-analysis/analysisClient";
-import type { BeatGrid } from "../features/audio-analysis/beatGrid";
 import type {
   SeparationSection,
   StemName,
@@ -274,68 +273,6 @@ export function setClientAnalysisTimeline(
       engineVersion: "client",
       modelVersion: null,
       inputStem: "mix",
-    },
-  });
-}
-
-/** Store the backend's authoritative Beat This grid without re-quantizing its source frames. */
-export function setBackendAnalysisTimeline(grid: BeatGrid) {
-  const { sampleRate, frames, durationSeconds } = grid.audio;
-  const { analysis } = grid;
-  if (!Number.isSafeInteger(sampleRate) || sampleRate <= 0 ||
-    !Number.isSafeInteger(frames) || frames <= 0 ||
-    durationSeconds !== frames / sampleRate ||
-    analysis.inputStem !== "drums" || analysis.downbeats.length === 0) {
-    throw new Error("Backend drum analysis does not describe a complete source-frame timeline.");
-  }
-
-  const beatSamples = analysis.beats.map((event) => event.samplePosition);
-  const downbeatSamples = analysis.downbeats.map((event) => event.samplePosition);
-  const bars = analysis.downbeats.map((event, index) => ({
-    number: index + 1,
-    startSample: event.samplePosition,
-    endSample: analysis.downbeats[index + 1]?.samplePosition ?? frames,
-  })).filter((bar) => bar.startSample < bar.endSample);
-  const analysisResult: AnalysisResult = {
-    bpm: analysis.bpm ?? 0,
-    beatConfidence: 0,
-    downbeatConfidence: 0,
-    meter: analysis.beatsPerBar,
-    phase: analysis.downbeats[0].timeSeconds,
-    beats: analysis.beats.map((event) => event.timeSeconds),
-    onsets: [],
-    downbeats: analysis.downbeats.map((event) => event.timeSeconds),
-    bars: bars.map((bar) => ({
-      number: bar.number,
-      start: bar.startSample / sampleRate,
-      end: bar.endSample / sampleRate,
-      beats: analysis.beats
-        .filter((beat) => beat.samplePosition >= bar.startSample && beat.samplePosition < bar.endSample)
-        .map((beat) => beat.timeSeconds),
-    })),
-    duration: durationSeconds,
-  };
-
-  updateState({
-    analysis: analysisResult,
-    masterTimeline: {
-      originSample: 0,
-      sampleRate,
-      bpm: analysis.bpm,
-      meter: analysis.beatsPerBar,
-      beatSamples,
-      downbeatSamples,
-      bars,
-    },
-    beatMarkerGrid: {
-      sampleRate,
-      bpm: analysis.bpm,
-      beatSamples,
-      downbeatSamples,
-      engine: analysis.engine,
-      engineVersion: analysis.engineVersion ?? "unknown",
-      modelVersion: analysis.modelVersion,
-      inputStem: analysis.inputStem,
     },
   });
 }
