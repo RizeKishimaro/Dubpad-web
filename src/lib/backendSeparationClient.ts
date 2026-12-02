@@ -668,11 +668,9 @@ export async function startBackendSeparation(
   };
   socket.onclose = () => {
     if (manualClose || completed || completion || signal?.aborted) return;
-    void (async () => {
-      await recoverBackendJob(job.id, signal);
-      completed = true;
-      callbacks.onComplete?.();
-    })().catch((error: unknown) => callbacks.onError?.(error instanceof Error ? error : new Error(String(error))));
+    // A WebSocket close is not job completion. Reconcile durable server state
+    // and load validated stems/beat grid through the same completion path.
+    void complete().catch(() => undefined);
   };
   const close = () => { manualClose = true; socket.close(); };
   signal?.addEventListener("abort", close, { once: true });
