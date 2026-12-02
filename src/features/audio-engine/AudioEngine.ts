@@ -83,6 +83,7 @@ class AudioEngine {
   private duration = 0;
 
   private animationFrame = 0;
+  private sectionSchedulerTimer: ReturnType<typeof setTimeout> | null = null;
   private generation = 0;
   private clipGenerationSequence = 0;
   private clipPlaybackGenerations = new Map<string, number>();

@@ -20,6 +20,20 @@ const BACKEND_API_BASE = API_BASE_URL;
 const STEM_NAMES = ["drums", "bass", "other", "vocals"] as const;
 export type ArrangementSegmentSize = "1bar" | "2bars" | "4bars" | "beat";
 
+type BeatGrid = {
+  audio: {
+    sampleRate: number;
+    frames: number;
+    channels: number;
+    durationSeconds: number;
+  };
+  analysis: {
+    beatsPerBar: number;
+    beats: Array<{ samplePosition: number; timeSeconds: number }>;
+    downbeats: Array<{ samplePosition: number; timeSeconds: number }>;
+  };
+};
+
 export type BackendJob = {
   id: string;
   project_id: string;

@@ -21,6 +21,7 @@ import {
   setProjectStatus,
   setServerSaveStatus,
   setClientAnalysisTimeline,
+  setProjectError,
   getProjectState,
   useProjectStoreSelector,
 } from "../../stores/project.store";
