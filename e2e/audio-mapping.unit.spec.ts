@@ -338,6 +338,8 @@ test("successful jobs use the backend whole-song drum grid as the authoritative 
         sampleRate: 48_000,
         channels: 1,
         frames: 8,
+        sourceSampleStart: 0,
+        sourceSampleEnd: 8,
         durationSeconds: 8 / 48_000,
       }])),
     },
