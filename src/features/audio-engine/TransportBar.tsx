@@ -17,7 +17,10 @@ export function TransportBar() {
   const currentTimeElement = useRef<HTMLSpanElement>(null);
   const progressElement = useRef<HTMLDivElement>(null);
   const displayedTime = useRef("");
-  durationRef.current = transport.duration;
+
+  useEffect(() => {
+    durationRef.current = transport.duration;
+  }, [transport.duration]);
 
   useEffect(() => registerTransportFrameRenderer((position) => {
     const timeLabel = formatTime(position);
