@@ -246,7 +246,7 @@ test("one beat segmentation requires beat markers and keeps an incomplete final 
   expect(() => buildSectionSchedule("test", 1_000, 1_000, [], [0], "beat", 4)).toThrow(
     "Whole-song drum beat analysis must complete before beat sectioning stems.",
   );
-  const sections = buildSectionSchedule("test", 1_000, 1_000, [0, 125, 250, 375, 500, 625, 750], [], "beat", 4);
+  const sections = buildSectionSchedule("test", 1_000, 1_000, [0, 125, 250, 375, 500, 625, 750], [0], "beat", 4);
   expect(sections.map(({ startSample, endSample }) => [startSample, endSample])).toEqual([
     [0, 125], [125, 250], [250, 375], [375, 500], [500, 625], [625, 750], [750, 1_000],
   ]);
@@ -407,10 +407,7 @@ test("clip source mapping fails closed when a mapped frame leaves its buffer", (
     sourceStartSample: 12_000,
     bufferSampleRate: 48_000,
     bufferLength: 48_000,
-  })).toEqual({
-    sourceOffsetSamples: 48_000,
-    sourceOffsetSeconds: 1,
-  });
+  })).toBeNull();
 });
 
 test("section schedule requires whole-song drum downbeat detection", async () => {
