@@ -363,15 +363,17 @@ export function AppShell() {
         }
         try {
           const fullSource = completedSections.find((section) =>
-          section.startSample === 0 && section.endSample === sourceFrameCount &&
-          section.sampleRate === sourceSampleRate);
-        const drumChannels = fullSource?.stems.drums;
-        if (!drumChannels?.length || drumChannels.some((channel) => channel.length !== sourceFrameCount)) {
-          setProcessingMessage("Stems are ready, but the full-length drums stem is missing or does not match the parent timeline.");
-          setProjectError("Cannot split tracks: the drums stem does not share the complete parent sample timeline.");
-          return;
-        }
-        cancelCurrentAnalysis.current = detectAudioTimeline(drumChannels, sourceSampleRate, 4, {
+            section.startSample === 0 &&
+            section.endSample === sourceFrameCount &&
+            section.sampleRate === sourceSampleRate);
+          const drumChannels = fullSource?.stems.drums;
+          if (!drumChannels?.length || drumChannels.some((channel) => channel.length !== sourceFrameCount)) {
+            const message = "Cannot split tracks: the full-length drums stem does not match the parent sample timeline.";
+            setProcessingMessage(message);
+            setProjectError(message);
+            return;
+          }
+          cancelCurrentAnalysis.current = detectAudioTimeline(drumChannels, sourceSampleRate, 4, {
             onStatus: (_stage, message) => {
               if (activeImport.current === importId && !controller.signal.aborted) {
                 setProcessingMessage(`Stems ready · ${message}`);
@@ -394,21 +396,29 @@ export function AppShell() {
                   }
                 }).catch((error: unknown) => {
                   if (activeImport.current === importId && !controller.signal.aborted) {
-                    setProcessingMessage(`Stems are ready, but beat-based sections could not be prepared: ${error instanceof Error ? error.message : String(error)}`);
+                    const message = `Drum timeline is ready, but synchronized sections could not be prepared: ${error instanceof Error ? error.message : String(error)}`;
+                    setProcessingMessage(message);
+                    setProjectError(message);
                   }
                 });
               } catch (error) {
-                setProcessingMessage(`Stems are ready, but beat markers could not be mapped: ${error instanceof Error ? error.message : String(error)}`);
+                const message = `Drum markers could not be mapped to the parent sample clock: ${error instanceof Error ? error.message : String(error)}`;
+                setProcessingMessage(message);
+                setProjectError(message);
               }
             },
             onError: (message) => {
               cancelCurrentAnalysis.current = null;
               if (activeImport.current !== importId || controller.signal.aborted) return;
-              setProcessingMessage(`Stems are ready, but browser beat detection failed: ${message}`);
+              const detail = `Whole-song drum detection failed; no stem tracks were segmented: ${message}`;
+              setProcessingMessage(detail);
+              setProjectError(detail);
             },
           });
         } catch (error) {
-          setProcessingMessage(`Stems are ready, but browser beat detection could not start: ${error instanceof Error ? error.message : String(error)}`);
+          const message = `Whole-song drum detection could not start: ${error instanceof Error ? error.message : String(error)}`;
+          setProcessingMessage(message);
+          setProjectError(message);
         }
       },
       }, controller.signal);

@@ -176,10 +176,14 @@ class AudioEngine {
       !Number.isSafeInteger(section.sampleRate) || section.sampleRate <= 0) {
       throw new Error("Master stems must begin at source frame zero and have a valid sample rate.");
     }
+    const referenceChannelCount = section.stems.drums?.length ?? 0;
+    if (referenceChannelCount < 1 || referenceChannelCount > 2) {
+      throw new Error("The full-length drums stem must define the parent channel layout.");
+    }
     const prepared = new Map<StemName, AudioBuffer>();
     for (const stem of stems) {
       const channels = section.stems[stem];
-      if (!channels?.length || channels.length > 2 ||
+      if (!channels?.length || channels.length !== referenceChannelCount ||
         channels.some((channel) => channel.length !== section.endSample)) {
         throw new Error(`Master ${stem} stem does not match the complete source frame timeline.`);
       }

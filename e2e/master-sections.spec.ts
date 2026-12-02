@@ -4,6 +4,7 @@ import type { SeparationSection, StemName } from "../src/features/stem-separatio
 import { assembleMasterTimelineSections } from "../src/features/stem-separation/separationPlan";
 import type { SeparatedSection } from "../src/features/stem-separation/separationScheduler";
 import { getClipState, registerSectionClips, resetClips } from "../src/stores/clip.store";
+import { getProjectState, resetProject, setClientAnalysisTimeline } from "../src/stores/project.store";
 
 const sampleRate = 10;
 const stems: StemName[] = ["drums", "bass", "other", "vocals"];
@@ -142,4 +143,70 @@ test("section registration is idempotent and registers four clips on identical b
   expect(registered.every((clip) => clip.startTime === 0.2 && clip.endTime === 0.7)).toBe(true);
   expect(registered.every((clip) => clip.sourceStartSample === 0 && clip.sourceEndSample === 5)).toBe(true);
   resetClips();
+});
+
+
+test("whole-song drum markers become one strict integer parent-frame timeline", () => {
+  resetProject();
+  const rate = 44_100;
+  const frames = 441_001;
+  const frameTimes = (samples: number[]) => samples.map((sample) => sample / rate);
+  const downbeatFrames = [1_234, 88_201, 176_402, 264_603];
+  const beatFrames = [1_234, 23_234, 45_234, 67_234, 88_201, 110_201, 132_201, 154_201];
+  const analysis = {
+    bpm: 120,
+    beatConfidence: 0.95,
+    downbeatConfidence: 0.9,
+    meter: 4,
+    phase: 0,
+    beats: frameTimes(beatFrames),
+    onsets: frameTimes(beatFrames),
+    downbeats: frameTimes(downbeatFrames),
+    bars: downbeatFrames.map((start, index) => ({
+      number: index + 1,
+      start: start / rate,
+      end: (downbeatFrames[index + 1] ?? frames) / rate,
+      beats: [],
+    })),
+    duration: frames / rate,
+  };
+
+  setClientAnalysisTimeline(analysis, rate, frames);
+  const timeline = getProjectState().masterTimeline;
+  expect(timeline?.originSample).toBe(0);
+  expect(timeline?.sampleRate).toBe(rate);
+  expect(timeline?.downbeatSamples).toEqual(downbeatFrames);
+  expect(timeline?.beatSamples).toEqual(beatFrames);
+  expect(getProjectState().beatMarkerGrid?.inputStem).toBe("drums");
+  resetProject();
+});
+
+test("whole-song drum analysis rejects duplicate or incomplete markers instead of falling back", () => {
+  resetProject();
+  const rate = 1_000;
+  const base = {
+    bpm: 120,
+    beatConfidence: 1,
+    downbeatConfidence: 1,
+    meter: 4,
+    phase: 0,
+    beats: [0, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75],
+    onsets: [0.1, 0.2],
+    downbeats: [0, 1],
+    bars: [
+      { number: 1, start: 0, end: 1, beats: [] },
+      { number: 2, start: 1, end: 2, beats: [] },
+    ],
+    duration: 2,
+  };
+  expect(() => setClientAnalysisTimeline({
+    ...base,
+    beats: [...base.beats.slice(0, 1), 0.0001, ...base.beats.slice(1)],
+  }, rate, 2_000)).toThrow(/collapse or move backward/);
+  expect(() => setClientAnalysisTimeline({
+    ...base,
+    downbeats: [0],
+    bars: [{ number: 1, start: 0, end: 2, beats: [] }],
+  }, rate, 2_000)).toThrow(/fewer than 2 downbeat markers/);
+  resetProject();
 });
