@@ -8,7 +8,7 @@ import {
 } from "../../stores/clip.store";
 
 import { AudioImportScreen } from "../../features/audio-import/components/AudioImportScreen";
-import { analyzeAudio } from "../../features/audio-analysis/analysisClient";
+import { detectAudioTimeline } from "../../features/audio-analysis/audioDetection";
 import { audioEngine } from "../../features/audio-engine/AudioEngine";
 import { getAudioContext } from "../../features/audio-engine/AudioContextManager";
 import { API_BASE_URL } from "../../lib/api";
@@ -362,7 +362,7 @@ export function AppShell() {
           return;
         }
         try {
-          cancelCurrentAnalysis.current = analyzeAudio(audio, audio.sampleRate, 4, {
+          cancelCurrentAnalysis.current = detectAudioTimeline(audio, 4, {
             onStatus: (_stage, message) => {
               if (activeImport.current === importId && !controller.signal.aborted) {
                 setProcessingMessage(`Stems ready · ${message}`);
