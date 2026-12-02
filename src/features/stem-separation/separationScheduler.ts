@@ -35,6 +35,8 @@ export type SeparatedSection = {
   kind?: SeparationSection["kind"];
   /** Server-owned audio is fetched only when a clip needs playback. */
   serverStems?: Partial<Record<StemName, ServerStemSource>>;
+  /** Clip ranges reference the canonical full-length stem buffers by absolute source frame. */
+  usesMasterStemBuffer?: boolean;
   stems: Record<StemName, Float32Array[]>;
 };
 

@@ -59,6 +59,8 @@ class AudioEngine {
     clipGeneration: number;
   }>();
   private preparedBuffers = new Map<string, AudioBuffer>();
+  /** One immutable, full-length AudioBuffer per stem; sections only reference frame ranges. */
+  private masterStemBuffers = new Map<StemName, AudioBuffer>();
   private remoteBufferLoads = new Map<string, Promise<AudioBuffer | null>>();
   private remoteBufferKeys = new Set<string>();
   private readonly maxRemoteBuffers = 24;
@@ -162,7 +164,40 @@ class AudioEngine {
     }
   }
 
+  /**
+   * Install the four canonical full-length stems. AudioBufferSourceNodes read
+   * absolute source-frame ranges from these buffers; musical sections never
+   * create independently decoded/resampled audio buffers.
+   */
+  prepareMasterStems(section: SeparatedSection) {
+    const context = getAudioContext();
+    const stems: StemName[] = ["drums", "bass", "other", "vocals"];
+    if (section.startSample !== 0 || section.endSample <= 0 ||
+      !Number.isSafeInteger(section.sampleRate) || section.sampleRate <= 0) {
+      throw new Error("Master stems must begin at source frame zero and have a valid sample rate.");
+    }
+    const prepared = new Map<StemName, AudioBuffer>();
+    for (const stem of stems) {
+      const channels = section.stems[stem];
+      if (!channels?.length || channels.length > 2 ||
+        channels.some((channel) => channel.length !== section.endSample)) {
+        throw new Error(`Master ${stem} stem does not match the complete source frame timeline.`);
+      }
+      const buffer = context.createBuffer(channels.length, section.endSample, section.sampleRate);
+      for (let channel = 0; channel < channels.length; channel++) {
+        buffer.getChannelData(channel).set(channels[channel]);
+      }
+      prepared.set(stem, buffer);
+    }
+    // Replace atomically: never expose a project with only some master stems.
+    this.masterStemBuffers = prepared;
+    this.preparedBuffers.clear();
+    this.remoteBufferKeys.clear();
+    this.remoteBufferLoads.clear();
+  }
+
   clearPreparedBuffers() {
+    this.masterStemBuffers.clear();
     this.preserveRemoteBuffers = false;
     this.preparedBuffers.clear();
     this.remoteBufferLoads.clear();
@@ -323,6 +358,10 @@ class AudioEngine {
   }
 
   private getClipBuffer(clip: AudioClip): AudioBuffer | null {
+    const section = getProjectState().completedSections[clip.sectionId];
+    if (section?.usesMasterStemBuffer) {
+      return this.masterStemBuffers.get(clip.stem) ?? null;
+    }
     return this.preparedBuffers.get(`${clip.sectionId}:${clip.stem}`) ?? null;
   }
 

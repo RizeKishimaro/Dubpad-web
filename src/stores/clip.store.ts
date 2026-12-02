@@ -93,8 +93,8 @@ export function registerSectionClips(
       stem,
       sectionId: section.id,
 
-      sourceStartSample: 0,
-      sourceEndSample: frameLength,
+      sourceStartSample: section.usesMasterStemBuffer ? section.startSample : 0,
+      sourceEndSample: section.usesMasterStemBuffer ? section.endSample : frameLength,
 
       startTime: section.startTime,
       endTime: section.endTime,

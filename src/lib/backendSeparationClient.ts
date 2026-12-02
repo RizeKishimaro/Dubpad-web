@@ -483,7 +483,6 @@ async function loadSuccessfulJob(job: BackendJob, signal?: AbortSignal): Promise
   setArrangementSections(sections, segmentSize);
   setBackendProjectId(job.result_metadata.projectId ?? job.project_id);
   for (const section of sections) {
-    audioEngine.prepareSection(section);
     registerSectionClips(section);
   }
   return sections;
@@ -534,10 +533,9 @@ export async function segmentLoadedStemsAtDownbeats(
       endSample,
       sampleRate,
       kind: hasOpeningPickup && index === 0 ? "pickup" : "bars",
-      stems: Object.fromEntries(STEM_NAMES.map((stem) => [
-        stem,
-        full.stems[stem].map((channel) => channel.slice(startSample, endSample)),
-      ])) as Record<StemName, Float32Array[]>,
+      // Timeline descriptors only: audio remains in the canonical master buffers.
+      usesMasterStemBuffer: true,
+      stems: Object.fromEntries(STEM_NAMES.map((stem) => [stem, []])) as Record<StemName, Float32Array[]>,
     });
   }
   if (!sections.length || sections[0].startSample !== 0 || sections.at(-1)?.endSample !== frameCount ||
@@ -547,6 +545,7 @@ export async function segmentLoadedStemsAtDownbeats(
 
   audioEngine.stop();
   audioEngine.clearPreparedBuffers();
+  audioEngine.prepareMasterStems(full);
   resetClips();
   // Each adjacent pair of detected downbeats is one measure-sized section.
   setArrangementSections(sections, "1bar");
