@@ -196,6 +196,36 @@ class AudioEngine {
     this.remoteBufferLoads.clear();
   }
 
+  /** Materialize a full-resolution snapshot only for explicit re-segmentation operations. */
+  getMasterStemSnapshot(): SeparatedSection | null {
+    if (this.masterStemBuffers.size !== 4) return null;
+    const first = this.masterStemBuffers.get("drums");
+    if (!first) return null;
+    const stems = {} as Record<StemName, Float32Array[]>;
+    for (const stem of ["drums", "bass", "other", "vocals"] as StemName[]) {
+      const buffer = this.masterStemBuffers.get(stem);
+      if (!buffer || buffer.length !== first.length || buffer.sampleRate !== first.sampleRate ||
+        buffer.numberOfChannels !== first.numberOfChannels) {
+        throw new Error("Canonical master stems no longer share one sample timeline.");
+      }
+      stems[stem] = Array.from({ length: buffer.numberOfChannels }, (_, channel) =>
+        new Float32Array(buffer.getChannelData(channel)));
+    }
+    return {
+      id: "canonical-master",
+      index: 0,
+      startBar: 0,
+      endBar: 0,
+      startTime: 0,
+      endTime: first.length / first.sampleRate,
+      startSample: 0,
+      endSample: first.length,
+      sampleRate: first.sampleRate,
+      usesMasterStemBuffer: true,
+      stems,
+    };
+  }
+
   clearPreparedBuffers() {
     this.masterStemBuffers.clear();
     this.preserveRemoteBuffers = false;

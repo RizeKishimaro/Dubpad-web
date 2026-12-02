@@ -357,6 +357,14 @@ export function regroupSectionsFromTimeline(
     throw new Error("No complete local stem audio is available to re-segment.");
   }
   const schedule = buildSectionSchedule("local", sampleRate, frames, beatSamples, downbeatSamples, segmentSize, beatsPerBar);
+  if (ordered.some((section) => section.usesMasterStemBuffer)) {
+    return schedule.map((section) => ({
+      ...section,
+      sampleRate,
+      usesMasterStemBuffer: true,
+      stems: Object.fromEntries(STEM_NAMES.map((stem) => [stem, []])) as Record<StemName, Float32Array[]>,
+    }));
+  }
   const targets = schedule.map((section) => ({ ...section, sampleRate, stems: {} as SeparatedSection["stems"] }));
   const assembled = assembleMasterTimelineSections(ordered, targets, sampleRate);
   return assembled.map((section, index) => ({ ...section, kind: schedule[index].kind }));
@@ -373,6 +381,13 @@ export async function changeArrangementSegmentSize(segmentSize: ArrangementSegme
   }
   try {
     const previousActiveClips = Object.values(getClipState().clips).filter((clip) => clip.active);
+    const masterSnapshot = sections.some((section) => section.usesMasterStemBuffer)
+      ? audioEngine.getMasterStemSnapshot()
+      : null;
+    if (sections.some((section) => section.usesMasterStemBuffer) && !masterSnapshot) {
+      throw new Error("Canonical master stem buffers are unavailable; refusing to re-segment incomplete audio.");
+    }
+    if (masterSnapshot) sections = [masterSnapshot];
     const regrouped = regroupSectionsFromTimeline(
       sections,
       project.masterTimeline.sampleRate,
@@ -383,10 +398,11 @@ export async function changeArrangementSegmentSize(segmentSize: ArrangementSegme
     );
     audioEngine.stop();
     audioEngine.clearPreparedBuffers();
+    if (masterSnapshot) audioEngine.prepareMasterStems(masterSnapshot);
     resetClips();
     setArrangementSections(regrouped, segmentSize);
     for (const section of regrouped) {
-      audioEngine.prepareSection(section);
+      if (!section.usesMasterStemBuffer) audioEngine.prepareSection(section);
       registerSectionClips(section);
       for (const stem of STEM_NAMES) {
         const previousClip = previousActiveClips
