@@ -423,47 +423,73 @@ class AudioEngine {
       const queueMs = performance.now() - preparationStartedAt;
       try {
         const context = getAudioContext();
-        const parts: AudioBuffer[] = [];
+        const decodedParts: Array<{ decoded: AudioBuffer; startFrame: number; endFrame: number }> = [];
         let fetchMs = 0;
         let decodeMs = 0;
         let bytesFetched = 0;
         let previousEndSample: number | null = null;
+        const sourceOriginSample = source.parts[0]?.startSample ?? 0;
         for (const part of source.parts) {
-        if (previousEndSample !== null && part.startSample !== previousEndSample) {
-          throw new Error(`Server stem block ${clip.sectionId} has a gap or overlap between source segments.`);
+          if (previousEndSample !== null && part.startSample !== previousEndSample) {
+            throw new Error(`Server stem block ${clip.sectionId} has a gap or overlap between source segments.`);
+          }
+          if (part.sampleRate !== source.sampleRate || part.endSample - part.startSample !== part.frames) {
+            throw new Error(`Server stem block ${clip.sectionId} has inconsistent source-frame metadata.`);
+          }
+          const fetchStartedAt = performance.now();
+          const response = await fetch(part.url);
+          if (!response.ok) throw new Error(`Could not fetch ${clip.stem} segment ${clip.sectionId} (${response.status}).`);
+          const bytes = await response.arrayBuffer();
+          fetchMs += performance.now() - fetchStartedAt;
+          bytesFetched += bytes.byteLength;
+          const decodeStartedAt = performance.now();
+          const decoded = await context.decodeAudioData(bytes);
+          decodeMs += performance.now() - decodeStartedAt;
+          if (decoded.numberOfChannels !== part.channels) {
+            throw new Error(`Decoded ${clip.stem} segment channel count does not match its manifest.`);
+          }
+          // Map absolute source boundaries, not each segment duration. Independent
+          // decodeAudioData calls can round resampled segment lengths differently;
+          // concatenating those rounded lengths accumulates per-part timing error.
+          const startFrame = mapSourceSampleRate(part.startSample - sourceOriginSample, source.sampleRate, context.sampleRate);
+          const endFrame = mapSourceSampleRate(part.endSample - sourceOriginSample, source.sampleRate, context.sampleRate);
+          if (startFrame === null || endFrame === null || endFrame <= startFrame) {
+            throw new Error(`Server stem block ${clip.sectionId} has invalid mapped frame boundaries.`);
+          }
+          decodedParts.push({ decoded, startFrame, endFrame });
+          previousEndSample = part.endSample;
         }
-        const fetchStartedAt = performance.now();
-        const response = await fetch(part.url);
-        if (!response.ok) throw new Error(`Could not fetch ${clip.stem} segment ${clip.sectionId} (${response.status}).`);
-        const bytes = await response.arrayBuffer();
-        fetchMs += performance.now() - fetchStartedAt;
-        bytesFetched += bytes.byteLength;
-        const decodeStartedAt = performance.now();
-        // `bytes` is already a fresh fetch result and is not used after decode.
-        // Passing it directly avoids duplicating the complete encoded segment.
-        const decoded = await context.decodeAudioData(bytes);
-        decodeMs += performance.now() - decodeStartedAt;
-        const expectedDuration = part.frames / part.sampleRate;
-        if (decoded.numberOfChannels !== part.channels ||
-          Math.abs(decoded.duration - expectedDuration) > 1 / part.sampleRate) {
-          throw new Error(`Decoded ${clip.stem} segment duration/channels do not match its manifest.`);
+        if (!decodedParts.length) return null;
+        const totalFrames = mapSourceSampleRate(source.frames, source.sampleRate, context.sampleRate);
+        if (totalFrames === null || totalFrames <= 0) {
+          throw new Error(`Server stem block ${clip.sectionId} has an invalid total frame count.`);
         }
-        parts.push(decoded);
-        previousEndSample = part.endSample;
-      }
-      if (!parts.length) return null;
-      const totalFrames = parts.reduce((sum, part) => sum + part.length, 0);
-      const channels = Math.min(2, source.channels);
-      const combined = context.createBuffer(channels, totalFrames, context.sampleRate);
-      const assemblyStartedAt = performance.now();
-      let writeOffset = 0;
-      for (const part of parts) {
-        for (let channel = 0; channel < channels; channel++) {
-          combined.getChannelData(channel).set(part.getChannelData(channel), writeOffset);
+        const channels = Math.min(2, source.channels);
+        const combined = context.createBuffer(channels, totalFrames, context.sampleRate);
+        const assemblyStartedAt = performance.now();
+        for (const { decoded, startFrame, endFrame } of decodedParts) {
+          const targetFrames = endFrame - startFrame;
+          for (let channel = 0; channel < channels; channel++) {
+            const input = decoded.getChannelData(channel);
+            const output = combined.getChannelData(channel);
+            if (input.length === targetFrames) {
+              output.set(input, startFrame);
+              continue;
+            }
+            // Normalize decoder rounding to the exact frame span declared by
+            // the source manifest. Linear interpolation only affects this
+            // boundary correction; playback remains at 1x on the shared clock.
+            const scale = input.length / targetFrames;
+            for (let frame = 0; frame < targetFrames; frame++) {
+              const sourcePosition = frame * scale;
+              const left = Math.min(input.length - 1, Math.floor(sourcePosition));
+              const right = Math.min(input.length - 1, left + 1);
+              const fraction = sourcePosition - left;
+              output[startFrame + frame] = input[left] + (input[right] - input[left]) * fraction;
+            }
+          }
         }
-        writeOffset += part.length;
-      }
-      const assemblyMs = performance.now() - assemblyStartedAt;
+        const assemblyMs = performance.now() - assemblyStartedAt;
       this.preparedBuffers.set(key, combined);
       this.remoteBufferKeys.add(key);
       while (this.remoteBufferKeys.size > this.maxRemoteBuffers) {
