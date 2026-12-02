@@ -6,49 +6,19 @@ import { assembleMasterTimelineSections } from "../features/stem-separation/sepa
 import { getClipState, registerSectionClips, resetClips, setClipLoop } from "../stores/clip.store";
 import { restoreClipSnapshot, type AudioClip } from "../stores/clip.store";
 import {
-  addServerSegment,
-  finishSeparation,
   getProjectState,
+  setBackendProjectId,
   setArrangementSections,
-  setBackendBeatTimeline,
   setProjectError,
   setProjectStatus,
   setSegmentSizePreference,
   restoreProjectSnapshot,
   type ProjectState,
 } from "../stores/project.store";
-import { replaceLocalSections, saveBackendJobId } from "./localProjectStore";
 
-export type AnalysisStrategy = "mix_first" | "drums_first";
 const BACKEND_API_BASE = API_BASE_URL;
 const STEM_NAMES = ["drums", "bass", "other", "vocals"] as const;
 export type ArrangementSegmentSize = "1bar" | "2bars" | "4bars" | "beat";
-
-export type BeatGridEvent = { timeSeconds: number; samplePosition: number; bar?: number };
-export type BeatGrid = {
-  schemaVersion: number;
-  jobId: string;
-  projectId: string;
-  audio: {
-    sampleRate: number;
-    channels: number;
-    frames: number;
-    durationSeconds: number;
-    samplePositionUnit: "frames";
-    stems: Record<StemName, string>;
-  };
-  analysis: {
-    engine: string;
-    engineVersion: string | null;
-    modelVersion: string | null;
-    inputStem: string;
-    bpm: number | null;
-    beatsPerBar: number;
-    beats: BeatGridEvent[];
-    downbeats: BeatGridEvent[];
-    metadata: unknown;
-  };
-};
 
 export type BackendJob = {
   id: string;
@@ -58,9 +28,14 @@ export type BackendJob = {
   error_message: string | null;
   result_metadata: {
     projectId?: string;
-    analysisUrl?: string;
-    segmentsManifestUrl?: string;
-    stems?: Partial<Record<StemName, { url?: string; sampleRate?: number; channels?: number; frames?: number }>>;
+    stems?: Partial<Record<StemName, {
+      url?: string;
+      sampleRate?: number;
+      channels?: number;
+      frames?: number;
+      durationSeconds?: number;
+      fileSizeBytes?: number;
+    }>>;
   };
 };
 
@@ -74,171 +49,6 @@ type ProjectStem = {
   fileSizeBytes: number;
 };
 
-type BackendProject = {
-  project: { id: string };
-  stems: ProjectStem[];
-};
-
-export type BackendSegmentManifestEntry = {
-  segmentId: string;
-  projectId: string;
-  jobId: string;
-  segmentIndex: number;
-  barNumber: number | null;
-  startSample: number;
-  endSample: number;
-  startTime: number;
-  endTime: number;
-  durationSeconds: number;
-  sampleRate: number;
-  channels: number;
-  frameCount: number;
-  audioFormat: string;
-  status: string;
-  stems: Partial<Record<StemName, {
-    url?: string;
-    sampleRate?: number;
-    channels?: number;
-    frameCount?: number;
-    audioFormat?: string;
-  }>>;
-};
-
-/**
- * Rebuild the same four-bar playback blocks used by live `segment.ready`
- * events from the durable project manifest. WebSocket events are transient;
- * this manifest is the recovery source after a reconnect or missed event.
- */
-export function sectionsFromSegmentManifest(
-  entries: BackendSegmentManifestEntry[],
-  projectId: string,
-  jobId: string,
-  sampleRate: number,
-  channels: number,
-  totalFrames: number,
-): SeparatedSection[] {
-  if (!entries.length || !Number.isSafeInteger(sampleRate) || sampleRate <= 0 ||
-    !Number.isSafeInteger(channels) || channels < 1 || channels > 2 ||
-    !Number.isSafeInteger(totalFrames) || totalFrames <= 0) {
-    throw new Error("Completed project segment manifest is empty or has invalid audio metadata.");
-  }
-
-  const ordered = entries.filter((entry) => entry.jobId === jobId)
-    .slice().sort((left, right) => left.segmentIndex - right.segmentIndex);
-  if (!ordered.length) throw new Error("Completed job has no segments in its project manifest.");
-
-  const segments = ordered.map((entry): SeparatedSection => {
-    const frames = entry.endSample - entry.startSample;
-    if (entry.projectId !== projectId || entry.status !== "READY" ||
-      !Number.isSafeInteger(entry.segmentIndex) || entry.segmentIndex < 0 ||
-      !entry.segmentId || entry.audioFormat !== "wav" ||
-      entry.sampleRate !== sampleRate || entry.channels !== channels ||
-      !Number.isSafeInteger(entry.startSample) || !Number.isSafeInteger(entry.endSample) ||
-      entry.startSample < 0 || frames <= 0 || entry.frameCount !== frames ||
-      entry.startTime !== entry.startSample / sampleRate ||
-      entry.endTime !== entry.endSample / sampleRate ||
-      Math.abs(entry.durationSeconds - frames / sampleRate) > 1 / sampleRate) {
-      throw new Error(`Segment ${entry.segmentId || entry.segmentIndex} has invalid timeline metadata.`);
-    }
-
-    const serverStems: NonNullable<SeparatedSection["serverStems"]> = {};
-    for (const stem of STEM_NAMES) {
-      const descriptor = entry.stems?.[stem];
-      if (!descriptor?.url || descriptor.audioFormat !== "wav" ||
-        descriptor.sampleRate !== sampleRate || descriptor.channels !== channels ||
-        descriptor.frameCount !== frames) {
-        throw new Error(`Segment ${entry.segmentId} is missing a valid ${stem} asset.`);
-      }
-      serverStems[stem] = {
-        parts: [{
-          url: apiUrl(descriptor.url), sampleRate, channels, frames,
-          startSample: entry.startSample, endSample: entry.endSample, audioFormat: "wav",
-        }],
-        sampleRate, channels, frames, audioFormat: "wav",
-      };
-    }
-
-    const barNumber = entry.barNumber;
-    return {
-      id: entry.segmentId,
-      index: entry.segmentIndex,
-      startBar: barNumber ?? 0,
-      endBar: barNumber === null ? 0 : barNumber + 1,
-      startTime: entry.startTime,
-      endTime: entry.endTime,
-      startSample: entry.startSample,
-      endSample: entry.endSample,
-      sampleRate,
-      kind: barNumber === null ? "pickup" : "bars",
-      serverStems,
-      stems: { drums: [], bass: [], other: [], vocals: [] },
-    };
-  });
-
-  let nextSample = 0;
-  segments.forEach((segment, index) => {
-    if (segment.index !== index || segment.startSample !== nextSample) {
-      throw new Error(`Project segment manifest has a missing, duplicate, or overlapping range at index ${index}.`);
-    }
-    nextSample = segment.endSample;
-  });
-  if (nextSample !== totalFrames) {
-    throw new Error(`Project segment manifest covers ${nextSample} of ${totalFrames} source frames.`);
-  }
-
-  const sections: SeparatedSection[] = [];
-  const firstBarNumber = segments.find((segment) => segment.kind !== "pickup")?.startBar ?? null;
-  const grouped = new Map<number, SeparatedSection[]>();
-  for (const segment of segments) {
-    if (segment.kind === "pickup" || firstBarNumber === null) {
-      sections.push(segment);
-      continue;
-    }
-    const groupKey = Math.floor((segment.startBar - firstBarNumber) / 4);
-    const group = grouped.get(groupKey) ?? [];
-    group.push(segment);
-    grouped.set(groupKey, group);
-  }
-
-  for (const group of grouped.values()) {
-    const first = group[0];
-    const last = group[group.length - 1];
-    let boundary = first.startSample;
-    for (const segment of group) {
-      if (segment.startSample !== boundary) {
-        throw new Error(`Project segment group is not contiguous at ${segment.id}.`);
-      }
-      boundary = segment.endSample;
-    }
-    const serverStems: NonNullable<SeparatedSection["serverStems"]> = {};
-    for (const stem of STEM_NAMES) {
-      const parts = group.flatMap((segment) => segment.serverStems![stem]!.parts);
-      serverStems[stem] = {
-        parts,
-        sampleRate,
-        channels,
-        frames: parts.reduce((sum, part) => sum + part.frames, 0),
-        audioFormat: "wav",
-      };
-    }
-    sections.push({
-      id: `block-${first.startSample}-${last.endSample}`,
-      index: first.index,
-      startBar: first.startBar,
-      endBar: last.endBar,
-      startTime: first.startTime,
-      endTime: last.endTime,
-      startSample: first.startSample,
-      endSample: last.endSample,
-      sampleRate,
-      kind: first.kind,
-      serverStems,
-      stems: { drums: [], bass: [], other: [], vocals: [] },
-    });
-  }
-  return sections.sort((left, right) => left.startSample - right.startSample);
-}
-
 type BackendProjectDetails = {
   project: { id: string; name: string };
   project_state: Partial<ProjectState> & { clips?: AudioClip[] | Record<string, AudioClip> };
@@ -247,7 +57,7 @@ type BackendProjectDetails = {
   stems: ProjectStem[];
 };
 
-/** Restore the last server project by ID; audio remains segment-fetched on demand. */
+/** Restore the last server project by ID and load its persisted full stems. */
 export async function restoreLastServerProject(signal?: AbortSignal): Promise<boolean> {
   let projectId: string | null;
   try { projectId = localStorage.getItem("dubpad:last-server-project"); } catch { return false; }
@@ -300,7 +110,6 @@ type BackendEvent = {
   progress?: number;
   message?: string;
   job_id?: string;
-  chunk?: Record<string, unknown> & { segmentId?: string; projectId?: string; jobId?: string; segmentIndex?: number; barNumber?: number | null; startSample?: number; endSample?: number; startTime?: number; endTime?: number; sampleRate?: number; channels?: number; frameCount?: number; audioFormat?: string; stems?: Record<string, { url?: string; sampleRate?: number; channels?: number; frameCount?: number; audioFormat?: string }> };
   stem?: string;
   stem_metadata?: BackendStemMetadata;
 };
@@ -382,6 +191,9 @@ export function decodeStemWav(bytes: ArrayBuffer, expected: Pick<ProjectStem, "n
         if (value & 0x800000) value |= 0xff000000;
         sample = value / 8_388_608;
       } else sample = view.getInt32(position, true) / 2_147_483_648;
+      if (!Number.isFinite(sample)) {
+        throw new Error(`${expected.name} WAV contains a non-finite sample.`);
+      }
       output[channel][frame] = sample;
     }
   }
@@ -569,7 +381,6 @@ export async function changeArrangementSegmentSize(segmentSize: ArrangementSegme
       project.masterTimeline.meter,
       segmentSize,
     );
-    await replaceLocalSections(regrouped);
     audioEngine.stop();
     audioEngine.clearPreparedBuffers();
     resetClips();
@@ -594,47 +405,155 @@ export async function fetchSuccessfulJobAudio(
   job: BackendJob,
   fetcher: typeof fetch = fetch,
   signal?: AbortSignal,
-  _segmentSize: ArrangementSegmentSize = "4bars",
-): Promise<{ grid: BeatGrid; sections: SeparatedSection[] }> {
-  // Retained for API compatibility; server-published segments define the block size.
-  void _segmentSize;
+): Promise<{ sections: SeparatedSection[] }> {
   if (job.status !== "SUCCEEDED") throw new Error(`Separation job is ${job.status.toLowerCase()}.`);
   const projectId = job.result_metadata?.projectId;
-  const analysisPath = job.result_metadata?.analysisUrl;
-  const manifestPath = job.result_metadata?.segmentsManifestUrl;
-  if (!projectId || projectId !== job.project_id || !analysisPath || !manifestPath) {
-    throw new Error("Successful job metadata is missing its matching project ID, analysisUrl, or segmentsManifestUrl.");
+  if (!projectId || projectId !== job.project_id) {
+    throw new Error("Successful job metadata is missing its matching project ID.");
   }
-  const [projectResponse, analysisResponse, manifestResponse] = await Promise.all([
-    fetcher(apiUrl(`projects/${encodeURIComponent(projectId)}`), { signal }),
-    fetcher(apiUrl(analysisPath), { signal }),
-    fetcher(apiUrl(manifestPath), { signal }),
-  ]);
-  const project = await responseJson<BackendProject>(projectResponse, "Could not load project metadata");
-  const grid = await responseJson<BeatGrid>(analysisResponse, "Could not load the saved beat grid");
-  const manifest = await responseJson<BackendSegmentManifestEntry[]>(manifestResponse, "Could not load the completed segment manifest");
-  if (project.project.id !== projectId || grid.projectId !== projectId || grid.jobId !== job.id ||
-    grid.audio.samplePositionUnit !== "frames") {
-    throw new Error("Project, job, and analysis metadata do not describe the same source timeline.");
+  const descriptors = STEM_NAMES.map((name) => {
+    const stem = job.result_metadata.stems?.[name];
+    if (!stem || typeof stem.url !== "string" || !stem.url ||
+      typeof stem.sampleRate !== "number" || !Number.isSafeInteger(stem.sampleRate) || stem.sampleRate <= 0 ||
+      typeof stem.channels !== "number" || !Number.isSafeInteger(stem.channels) || stem.channels < 1 || stem.channels > 2 ||
+      typeof stem.frames !== "number" || !Number.isSafeInteger(stem.frames) || stem.frames <= 0 ||
+      typeof stem.durationSeconds !== "number" || !Number.isFinite(stem.durationSeconds) ||
+      Math.abs(stem.durationSeconds - stem.frames / stem.sampleRate) > 1 / stem.sampleRate) {
+      throw new Error(`Completed job is missing valid full-length ${name} stem metadata.`);
+    }
+    return {
+      name,
+      url: stem.url,
+      sampleRate: stem.sampleRate,
+      channels: stem.channels,
+      frames: stem.frames,
+      durationSeconds: stem.durationSeconds,
+      fileSizeBytes: stem.fileSizeBytes ?? 0,
+    };
+  });
+  const reference = descriptors[0];
+  if (descriptors.some((stem) => stem.sampleRate !== reference.sampleRate ||
+    stem.channels !== reference.channels || stem.frames !== reference.frames)) {
+    throw new Error("The four complete stems do not share one source sample timeline.");
   }
-  // segment.ready events are useful for progressive UI updates but are not
-  // durable. Rebuild the final section set from the server manifest so a
-  // reconnect or early WebSocket event cannot leave part of the song missing.
-  const sections = sectionsFromSegmentManifest(
-    manifest, projectId, job.id, grid.audio.sampleRate, grid.audio.channels, grid.audio.frames,
-  );
-  return { grid, sections };
+
+  // Fetch one complete file at a time to avoid holding four encoded WAVs in
+  // memory together. Metadata alone never makes a stem ready: each response
+  // is size-checked and decoded before the four-stem set is registered.
+  const stems = {} as Record<StemName, Float32Array[]>;
+  for (const stem of descriptors) {
+    const response = await fetcher(apiUrl(stem.url), { signal });
+    if (!response.ok) {
+      throw new Error(`Could not download complete ${stem.name} stem (${response.status}).`);
+    }
+    const contentType = response.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
+    if (contentType && !["audio/wav", "audio/wave", "audio/x-wav", "application/octet-stream"].includes(contentType)) {
+      throw new Error(`${stem.name} endpoint returned unexpected content type ${contentType}.`);
+    }
+    const bytes = await response.arrayBuffer();
+    if (bytes.byteLength === 0 ||
+      (typeof stem.fileSizeBytes === "number" && stem.fileSizeBytes > 0 && bytes.byteLength !== stem.fileSizeBytes)) {
+      throw new Error(`${stem.name} download is empty or does not match its declared file size.`);
+    }
+    stems[stem.name] = decodeStemWav(bytes, stem);
+  }
+  const section: SeparatedSection = {
+    id: `full-${job.id}`,
+    index: 0,
+    startBar: 0,
+    endBar: 0,
+    startTime: 0,
+    endTime: reference.frames / reference.sampleRate,
+    startSample: 0,
+    endSample: reference.frames,
+    sampleRate: reference.sampleRate,
+    kind: "bars",
+    stems,
+  };
+  return { sections: [section] };
 }
 
 async function loadSuccessfulJob(job: BackendJob, signal?: AbortSignal): Promise<SeparatedSection[]> {
   const segmentSize = getProjectState().segmentSize;
-  const { grid, sections } = await fetchSuccessfulJobAudio(job, fetch, signal, segmentSize);
+  const { sections } = await fetchSuccessfulJobAudio(job, fetch, signal);
+  if (signal?.aborted) throw new DOMException("Operation aborted", "AbortError");
   audioEngine.stop();
   audioEngine.clearPreparedBuffers();
   resetClips();
-  setBackendBeatTimeline(grid, sections, segmentSize);
-  for (const section of sections) registerSectionClips(section);
-  finishSeparation();
+  setArrangementSections(sections, segmentSize);
+  setBackendProjectId(job.result_metadata.projectId ?? job.project_id);
+  for (const section of sections) {
+    audioEngine.prepareSection(section);
+    registerSectionClips(section);
+  }
+  return sections;
+}
+
+/** Slice the decoded full-length stems using one downbeat-derived source-frame grid. */
+export async function segmentLoadedStemsAtDownbeats(
+  downbeatTimes: number[],
+  sampleRate: number,
+  frameCount: number,
+): Promise<SeparatedSection[]> {
+  if (!Number.isSafeInteger(sampleRate) || sampleRate <= 0 ||
+    !Number.isSafeInteger(frameCount) || frameCount <= 0) {
+    throw new Error("Cannot segment stems without valid source frame metadata.");
+  }
+  const sourceSections = Object.values(getProjectState().completedSections);
+  const full = sourceSections.find((section) =>
+    section.startSample === 0 && section.endSample === frameCount && section.sampleRate === sampleRate);
+  if (!full) throw new Error("Decoded complete stems are not registered on the expected source timeline.");
+  for (const stem of STEM_NAMES) {
+    const channels = full.stems[stem];
+    if (!channels?.length || channels.length > 2 || channels.some((channel) => channel.length !== frameCount)) {
+      throw new Error(`Decoded ${stem} stem does not contain the complete source frame range.`);
+    }
+  }
+
+  const downbeatFrames = downbeatTimes
+    .filter((time) => Number.isFinite(time) && time > 0 && time < frameCount / sampleRate)
+    .map((time) => Math.round(time * sampleRate))
+    .filter((frame) => Number.isSafeInteger(frame) && frame > 0 && frame < frameCount);
+  const boundaries = [0, ...downbeatFrames, frameCount]
+    .sort((left, right) => left - right)
+    .filter((frame, index, all) => index === 0 || frame !== all[index - 1]);
+  const hasOpeningPickup = boundaries.length > 2 && boundaries[1] > 0;
+  const sections: SeparatedSection[] = [];
+  for (let index = 0; index < boundaries.length - 1; index++) {
+    const startSample = boundaries[index];
+    const endSample = boundaries[index + 1];
+    if (endSample <= startSample) continue;
+    sections.push({
+      id: `downbeat-${index}-${startSample}-${endSample}`,
+      index,
+      startBar: hasOpeningPickup ? index : index + 1,
+      endBar: (hasOpeningPickup ? index : index + 1) + 1,
+      startTime: startSample / sampleRate,
+      endTime: endSample / sampleRate,
+      startSample,
+      endSample,
+      sampleRate,
+      kind: hasOpeningPickup && index === 0 ? "pickup" : "bars",
+      stems: Object.fromEntries(STEM_NAMES.map((stem) => [
+        stem,
+        full.stems[stem].map((channel) => channel.slice(startSample, endSample)),
+      ])) as Record<StemName, Float32Array[]>,
+    });
+  }
+  if (!sections.length || sections[0].startSample !== 0 || sections.at(-1)?.endSample !== frameCount ||
+    sections.some((section, index) => index > 0 && sections[index - 1].endSample !== section.startSample)) {
+    throw new Error("Downbeat segmentation did not preserve the complete source frame range.");
+  }
+
+  audioEngine.stop();
+  audioEngine.clearPreparedBuffers();
+  resetClips();
+  // Each adjacent pair of detected downbeats is one measure-sized section.
+  setArrangementSections(sections, "1bar");
+  for (const section of sections) {
+    audioEngine.prepareSection(section);
+    registerSectionClips(section);
+  }
   return sections;
 }
 
@@ -651,9 +570,7 @@ function websocketUrl(path: string) {
 export async function startBackendSeparationFromFile(
   file: File,
   audio: AudioBuffer,
-  strategy: AnalysisStrategy,
   callbacks: BackendSeparationCallbacks,
-  beatsPerBar = 4,
   signal?: AbortSignal,
 ) {
   const projectResponse = await fetch(apiUrl("projects"), {
@@ -662,6 +579,7 @@ export async function startBackendSeparationFromFile(
     signal,
   });
   const project = await responseJson<{ id: string }>(projectResponse, "Could not create backend project");
+  setBackendProjectId(project.id);
   const form = new FormData();
   form.set("file", file, file.name);
   form.set("sample_rate", String(audio.sampleRate));
@@ -669,27 +587,24 @@ export async function startBackendSeparationFromFile(
   form.set("frame_count", String(audio.length));
   const uploadResponse = await fetch(apiUrl(`projects/${encodeURIComponent(project.id)}/audio`), { method: "POST", body: form, signal });
   const asset = await responseJson<{ id: string }>(uploadResponse, "Could not upload audio for HTDemucs");
-  return startBackendSeparation(project.id, asset.id, strategy, callbacks, beatsPerBar, signal);
+  return startBackendSeparation(project.id, asset.id, callbacks, signal);
 }
 
-/** Starts HTDemucs and consumes server-published segments plus beat-grid metadata. */
+/** Starts HTDemucs and loads the four complete persisted stem files on success. */
 export async function startBackendSeparation(
   projectId: string,
   audioAssetId: string,
-  strategy: AnalysisStrategy,
   callbacks: BackendSeparationCallbacks,
-  beatsPerBar = 4,
   signal?: AbortSignal,
 ) {
   if (signal?.aborted) throw new DOMException("Operation aborted", "AbortError");
   const response = await fetch(apiUrl(`projects/${encodeURIComponent(projectId)}/jobs`), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ audio_asset_id: audioAssetId, job_type: "separate", analysis_strategy: strategy, beats_per_bar: beatsPerBar }),
+    body: JSON.stringify({ audio_asset_id: audioAssetId, job_type: "separate" }),
     signal,
   });
   const job = await responseJson<BackendJob>(response, "Could not create separation job");
-  await saveBackendJobId(job.id);
   setProjectStatus("separating");
 
   const socket = new WebSocket(websocketUrl(`jobs/${encodeURIComponent(job.id)}/events`));
@@ -701,130 +616,6 @@ export async function startBackendSeparation(
   let completed = false;
   let completion: Promise<void> | undefined;
 
-  const pendingBarGroups = new Map<number, SeparatedSection[]>();
-  const barsPerPlaybackBlock = 4;
-  let firstBarNumber: number | null = null;
-
-  const publishGroupedSegments = (groupKey: number, segments: SeparatedSection[]) => {
-    const ordered = [...segments].sort((left, right) => left.startSample - right.startSample);
-    if (!ordered.length) return;
-    for (let index = 1; index < ordered.length; index++) {
-      if (ordered[index - 1].endSample !== ordered[index].startSample) {
-        console.warn("[Backend separation] Non-contiguous segments; leaving this group uncombined", {
-          groupKey, previous: ordered[index - 1].id, next: ordered[index].id,
-        });
-        ordered.forEach((section) => {
-          addServerSegment(section, getProjectState().segmentSize);
-          registerSectionClips(section);
-        });
-        return;
-      }
-    }
-    const first = ordered[0];
-    const last = ordered[ordered.length - 1];
-    const serverStems: NonNullable<SeparatedSection["serverStems"]> = {};
-    for (const stem of STEM_NAMES) {
-      const firstSource = first.serverStems?.[stem];
-      if (!firstSource) return;
-      const parts = ordered.flatMap((section) => {
-        const source = section.serverStems?.[stem];
-        return source?.parts ?? [];
-      });
-      if (!parts.length || parts.some((part) => part.sampleRate !== firstSource.sampleRate ||
-        part.channels !== firstSource.channels)) return;
-      serverStems[stem] = {
-        parts,
-        sampleRate: firstSource.sampleRate,
-        channels: firstSource.channels,
-        frames: ordered.reduce((total, section) => total + (section.serverStems?.[stem]?.frames ?? 0), 0),
-        audioFormat: "wav",
-      };
-    }
-    const section: SeparatedSection = {
-      id: `block-${first.startSample}-${last.endSample}`,
-      index: first.index,
-      startBar: first.startBar,
-      endBar: last.endBar,
-      startTime: first.startTime,
-      endTime: last.endTime,
-      startSample: first.startSample,
-      endSample: last.endSample,
-      sampleRate: first.sampleRate,
-      kind: first.kind,
-      serverStems,
-      stems: { drums: [], bass: [], other: [], vocals: [] },
-    };
-    addServerSegment(section, getProjectState().segmentSize);
-    registerSectionClips(section);
-    pendingBarGroups.delete(groupKey);
-  };
-
-  const flushPendingBarGroups = () => {
-    for (const [groupKey, segments] of pendingBarGroups) publishGroupedSegments(groupKey, segments);
-  };
-
-  const publishServerSegment = (event: BackendEvent) => {
-    const chunk = event.chunk;
-    if (!chunk || chunk.projectId !== projectId || chunk.jobId !== job.id) return;
-    const number = (value: unknown) => typeof value === "number" && Number.isFinite(value) ? value : null;
-    const segmentId = typeof chunk.segmentId === "string" ? chunk.segmentId : null;
-    const index = number(chunk.segmentIndex);
-    const startSample = number(chunk.startSample);
-    const endSample = number(chunk.endSample);
-    const startTime = number(chunk.startTime);
-    const endTime = number(chunk.endTime);
-    const sampleRate = number(chunk.sampleRate);
-    const channels = number(chunk.channels);
-    const frameCount = number(chunk.frameCount);
-    const rawStems = chunk.stems;
-    if (!segmentId || index === null || startSample === null || endSample === null ||
-      startTime === null || endTime === null || sampleRate === null || channels === null ||
-      frameCount === null || chunk.audioFormat !== "wav" || endSample <= startSample ||
-      frameCount !== endSample - startSample || channels < 1 || channels > 2 ||
-      sampleRate <= 0 || !rawStems || typeof rawStems !== "object") return;
-    const serverStems: NonNullable<SeparatedSection["serverStems"]> = {};
-    for (const stem of STEM_NAMES) {
-      const descriptor = (rawStems as Record<string, unknown>)[stem] as Record<string, unknown> | undefined;
-      if (!descriptor || typeof descriptor.url !== "string" || descriptor.audioFormat !== "wav" ||
-        number(descriptor.sampleRate) !== sampleRate || number(descriptor.channels) !== channels ||
-        number(descriptor.frameCount) !== frameCount) continue;
-      serverStems[stem] = {
-        parts: [{
-          url: apiUrl(descriptor.url), sampleRate, channels, frames: frameCount,
-          startSample, endSample, audioFormat: "wav",
-        }],
-        sampleRate, channels, frames: frameCount, audioFormat: "wav",
-      };
-    }
-    if (STEM_NAMES.some((stem) => !serverStems[stem])) {
-      console.warn("[Backend separation] Ignoring incomplete segment manifest", segmentId);
-      return;
-    }
-    const barNumber = number(chunk.barNumber);
-    const section: SeparatedSection = {
-      id: segmentId, index, startBar: barNumber ?? 0, endBar: barNumber === null ? 0 : barNumber + 1,
-      startTime, endTime, startSample, endSample, sampleRate,
-      kind: barNumber === null ? "pickup" : "bars",
-      serverStems, stems: { drums: [], bass: [], other: [], vocals: [] },
-    };
-    // Pickup material is not part of the bar grid; keep it as its own block.
-    if (barNumber === null) {
-      addServerSegment(section, getProjectState().segmentSize);
-      registerSectionClips(section);
-      return;
-    }
-    firstBarNumber ??= barNumber;
-    const groupKey = Math.floor((barNumber - firstBarNumber) / barsPerPlaybackBlock);
-    // Segment events can split a bar into multiple pieces. Finalize a block
-    // only after the stream advances into the next four-bar window.
-    for (const [pendingKey, pendingSegments] of pendingBarGroups) {
-      if (pendingKey < groupKey) publishGroupedSegments(pendingKey, pendingSegments);
-    }
-    const group = pendingBarGroups.get(groupKey) ?? [];
-    if (!group.some((item) => item.id === section.id)) group.push(section);
-    pendingBarGroups.set(groupKey, group);
-  };
-
   const complete = () => {
     if (completion) return completion;
     completion = (async () => {
@@ -834,8 +625,7 @@ export async function startBackendSeparation(
         latest = await getJob(job.id, signal);
       }
       if (latest.status !== "SUCCEEDED") throw new Error(latest.error_message || `Separation job ${latest.status.toLowerCase()}.`);
-      flushPendingBarGroups();
-      callbacks.onProgress?.({ stage: "LOADING_AUDIO", message: "Loading beat-grid metadata and quantized 4-bar stem blocks" });
+      callbacks.onProgress?.({ stage: "LOADING_AUDIO", message: "Loading completed stems and their source timeline" });
       await loadSuccessfulJob(latest, signal);
       completed = true;
       callbacks.onComplete?.();
@@ -854,7 +644,6 @@ export async function startBackendSeparation(
     if (signal?.aborted) return;
     try {
       const event = JSON.parse(String(message.data)) as BackendEvent;
-      if (event.event === "segment.ready") publishServerSegment(event);
       callbacks.onProgress?.(event);
       if (event.status === "SUCCEEDED") void complete().catch(() => undefined);
       if (event.status === "FAILED" || event.status === "CANCELLED") {
@@ -914,5 +703,14 @@ export async function recoverBackendJob(jobId: string, signal?: AbortSignal): Pr
     job = await getJob(jobId, signal);
   }
   if (job.status !== "SUCCEEDED") throw new Error(job.error_message || `Separation job is ${job.status.toLowerCase()}.`);
-  return (await loadSuccessfulJob(job, signal)).length;
+  const sections = await loadSuccessfulJob(job, signal);
+  const savedAnalysis = getProjectState().analysis;
+  if (savedAnalysis && sections[0]) {
+    await segmentLoadedStemsAtDownbeats(
+      savedAnalysis.downbeats,
+      sections[0].sampleRate,
+      sections[0].endSample,
+    );
+  }
+  return sections.length;
 }

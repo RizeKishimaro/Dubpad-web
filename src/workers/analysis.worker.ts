@@ -6,7 +6,8 @@ import downbeat from "@audio/mir-downbeat";
 type AnalyzeRequest = {
   type: "analyze";
   jobId: string;
-  samples: Float32Array;
+  samples?: Float32Array;
+  channels?: Float32Array[];
   sampleRate: number;
   meter: number;
 };
@@ -23,13 +24,14 @@ scope.onmessage = (event: MessageEvent<AnalyzeRequest>) => {
 
   if (request.type !== "analyze") return;
 
-  const { jobId, samples, sampleRate, meter } = request;
+  const { jobId, sampleRate, meter } = request;
 
   const send = (message: Record<string, unknown>) => {
     scope.postMessage({ ...message, jobId });
   };
 
   try {
+    const samples = request.samples ?? downmix(request.channels ?? []);
     if (!samples.length || sampleRate <= 0) {
       throw new Error("Invalid audio samples or sample rate.");
     }
@@ -107,5 +109,22 @@ scope.onmessage = (event: MessageEvent<AnalyzeRequest>) => {
     });
   }
 };
+
+function downmix(channels: Float32Array[]): Float32Array {
+  if (!channels.length) return new Float32Array();
+  const frameCount = channels[0].length;
+  if (channels.some((channel) => channel.length !== frameCount)) {
+    throw new Error("Decoded audio channels have inconsistent frame counts.");
+  }
+  if (channels.length === 1) return channels[0];
+  const mono = new Float32Array(frameCount);
+  const scale = 1 / channels.length;
+  for (const channel of channels) {
+    for (let frame = 0; frame < frameCount; frame++) {
+      mono[frame] += channel[frame] * scale;
+    }
+  }
+  return mono;
+}
 
 export { };
