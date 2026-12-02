@@ -76,6 +76,11 @@ export async function restoreLastServerProject(signal?: AbortSignal): Promise<bo
   }
   const details = await responseJson<BackendProjectDetails>(response, "Could not restore server project");
   if (details.project.id !== projectId) throw new Error("Server returned a different project ID.");
+  for (const stem of details.stems) {
+    if (stem.sourceSampleStart !== 0 || stem.sourceSampleEnd !== stem.frames) {
+      throw new Error(`Restored ${stem.name} stem has an invalid full-track source-frame range.`);
+    }
+  }
   const saved = details.project_state ?? {};
   const fileInfo = details.audio_assets[0];
   const placeholder = new File([], fileInfo?.original_filename ?? details.project.name, { type: fileInfo?.content_type ?? "audio/wav" });
@@ -105,6 +110,8 @@ type BackendStemMetadata = {
   sample_rate?: number;
   channels?: number;
   frame_count?: number;
+  source_sample_start?: number;
+  source_sample_end?: number;
   duration_seconds?: number;
   audio_format?: string;
   file_size_bytes?: number;
