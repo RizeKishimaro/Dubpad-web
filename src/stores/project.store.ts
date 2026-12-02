@@ -218,24 +218,39 @@ export function setClientAnalysisTimeline(
 ) {
   if (!Number.isSafeInteger(sourceSampleRate) || sourceSampleRate <= 0 ||
     !Number.isSafeInteger(sourceFrameCount) || sourceFrameCount <= 0 ||
-    !Number.isFinite(analysis.duration) || analysis.duration <= 0) {
+    !Number.isFinite(analysis.duration) || analysis.duration <= 0 ||
+    Math.abs(analysis.duration - sourceFrameCount / sourceSampleRate) > 1 / sourceSampleRate) {
     throw new Error("Client beat analysis has invalid source audio metadata.");
   }
-  const toSourceFrame = (seconds: number) => Math.max(
-    0,
-    Math.min(sourceFrameCount, Math.round(seconds * sourceSampleRate)),
-  );
-  const beatSamples = analysis.beats
-    .filter((seconds) => Number.isFinite(seconds) && seconds >= 0 && seconds <= analysis.duration)
-    .map(toSourceFrame);
-  const downbeatSamples = analysis.downbeats
-    .filter((seconds) => Number.isFinite(seconds) && seconds >= 0 && seconds <= analysis.duration)
-    .map(toSourceFrame);
+  const toEventFrames = (events: number[], label: string) => {
+    const frames: number[] = [];
+    let previous = -1;
+    for (const [index, seconds] of events.entries()) {
+      const frame = Math.round(seconds * sourceSampleRate);
+      if (!Number.isFinite(seconds) || seconds < 0 || !Number.isSafeInteger(frame) ||
+        frame < 0 || frame >= sourceFrameCount || frame <= previous) {
+        throw new Error(`Client ${label} event ${index} is outside or out of order on the source-frame timeline.`);
+      }
+      frames.push(frame);
+      previous = frame;
+    }
+    return frames;
+  };
+  const beatSamples = toEventFrames(analysis.beats, "beat");
+  const downbeatSamples = toEventFrames(analysis.downbeats, "downbeat");
+  if (!downbeatSamples.length) throw new Error("Client whole-song downbeat analysis is required.");
+  const toBoundaryFrame = (seconds: number) => {
+    const frame = Math.round(seconds * sourceSampleRate);
+    if (!Number.isFinite(seconds) || seconds < 0 || frame < 0 || frame > sourceFrameCount) {
+      throw new Error("Client bar boundary is outside the original source-frame timeline.");
+    }
+    return frame;
+  };
   const bars = analysis.bars
     .map((bar) => ({
       number: bar.number,
-      startSample: toSourceFrame(bar.start),
-      endSample: toSourceFrame(bar.end),
+      startSample: toBoundaryFrame(bar.start),
+      endSample: toBoundaryFrame(bar.end),
     }))
     .filter((bar) => bar.startSample < bar.endSample);
 
