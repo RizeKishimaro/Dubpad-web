@@ -44,3 +44,6 @@ jobs:
       - name: Build frontend
         run: pnpm build
 
+      - name: Run source-timeline regression tests
+        run: pnpm test:unit e2e/audio-mapping.unit.spec.ts
+
