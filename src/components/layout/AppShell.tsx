@@ -8,11 +8,10 @@ import {
 } from "../../stores/clip.store";
 
 import { AudioImportScreen } from "../../features/audio-import/components/AudioImportScreen";
-import { analyzeAudio } from "../../features/audio-analysis/analysisClient";
 import { audioEngine } from "../../features/audio-engine/AudioEngine";
 import { getAudioContext } from "../../features/audio-engine/AudioContextManager";
 import { API_BASE_URL } from "../../lib/api";
-import { restoreLastServerProject, segmentLoadedStemsAtDownbeats, startBackendSeparationFromFile } from "../../lib/backendSeparationClient";
+import { restoreLastServerProject, startBackendSeparationFromFile } from "../../lib/backendSeparationClient";
 import { getTransportSnapshot } from "../../stores/transport.store";
 import type { SeparatedSection } from "../../features/stem-separation/separationScheduler";
 import {
@@ -20,7 +19,7 @@ import {
   setImportedAudio,
   setProjectStatus,
   setServerSaveStatus,
-  setClientAnalysisTimeline,
+  setProjectError,
   getProjectState,
   useProjectStoreSelector,
 } from "../../stores/project.store";
@@ -81,7 +80,6 @@ export function AppShell() {
   }));
 
   const cancelCurrentJob = useRef<(() => void) | null>(null);
-  const cancelCurrentAnalysis = useRef<(() => void) | null>(null);
   const activeImport = useRef(0);
   const [processingMessage, setProcessingMessage] = useState("");
   const [processingProgress, setProcessingProgress] = useState<number | null>(null);
@@ -89,7 +87,6 @@ export function AppShell() {
   useEffect(() => () => {
     activeImport.current++;
     cancelCurrentJob.current?.();
-    cancelCurrentAnalysis.current?.();
     audioEngine.stop();
   }, []);
 
@@ -270,8 +267,6 @@ export function AppShell() {
     const importId = ++activeImport.current;
     cancelCurrentJob.current?.();
     cancelCurrentJob.current = null;
-    cancelCurrentAnalysis.current?.();
-    cancelCurrentAnalysis.current = null;
     audioEngine.stop();
     audioEngine.clearPreparedBuffers();
     resetClips();
@@ -294,9 +289,15 @@ export function AppShell() {
         setProcessingProgress(progress);
         setProcessingMessage(`${stage}${event.message ? ` · ${event.message}` : ""}`);
       },
-      onStemCompleted: (stem) => {
+      onStemCompleted: (stem, metadata) => {
         if (activeImport.current !== importId) return;
-        setProcessingMessage(`${stem.toUpperCase()} stem added to the arrangement.`);
+        const sourceStart = metadata?.source_sample_start;
+        const sourceEnd = metadata?.source_sample_end;
+        const frameRange = sourceStart !== undefined && sourceEnd !== undefined
+          ? `source frames [${sourceStart}, ${sourceEnd})`
+          : "source-frame metadata unavailable";
+        const frameCount = metadata?.frame_count !== undefined ? `${metadata.frame_count} frames` : "frame count unavailable";
+        setProcessingMessage(`${stem.toUpperCase()} stem staged (${frameCount}; ${frameRange}); waiting for the whole-song drum grid before arrangement publication.`);
       },
       onError: (error) => {
         if (activeImport.current !== importId || controller.signal.aborted) return;
@@ -306,58 +307,9 @@ export function AppShell() {
       },
       onComplete: () => {
         if (activeImport.current !== importId) return;
-        setProcessingMessage("Stems are ready. Detecting beats in this browser…");
-        setProcessingProgress(100);
         cancelCurrentJob.current = null;
-        const completedSections = Object.values(getProjectState().completedSections)
-          .sort((left, right) => left.startSample - right.startSample);
-        const sourceSampleRate = completedSections[0]?.sampleRate;
-        const sourceFrameCount = completedSections.reduce(
-          (end, section) => Math.max(end, section.endSample), 0,
-        );
-        if (!sourceSampleRate || sourceFrameCount <= 0) {
-          setProcessingMessage("Stems are ready, but source timeline metadata is unavailable for beat detection.");
-          return;
-        }
-        try {
-          cancelCurrentAnalysis.current = analyzeAudio(audio, audio.sampleRate, 4, {
-            onStatus: (_stage, message) => {
-              if (activeImport.current === importId && !controller.signal.aborted) {
-                setProcessingMessage(`Stems ready · ${message}`);
-              }
-            },
-            onComplete: (analysis) => {
-              cancelCurrentAnalysis.current = null;
-              if (activeImport.current !== importId || controller.signal.aborted) return;
-              try {
-                setClientAnalysisTimeline(analysis, sourceSampleRate, sourceFrameCount);
-                setProcessingMessage("Beat analysis complete. Preparing synchronized stem sections…");
-                void segmentLoadedStemsAtDownbeats(
-                  analysis.downbeats,
-                  sourceSampleRate,
-                  sourceFrameCount,
-                ).then(() => {
-                  if (activeImport.current === importId && !controller.signal.aborted) {
-                    setProcessingMessage("Stems and browser beat analysis are ready.");
-                  }
-                }).catch((error: unknown) => {
-                  if (activeImport.current === importId && !controller.signal.aborted) {
-                    setProcessingMessage(`Stems are ready, but beat-based sections could not be prepared: ${error instanceof Error ? error.message : String(error)}`);
-                  }
-                });
-              } catch (error) {
-                setProcessingMessage(`Stems are ready, but beat markers could not be mapped: ${error instanceof Error ? error.message : String(error)}`);
-              }
-            },
-            onError: (message) => {
-              cancelCurrentAnalysis.current = null;
-              if (activeImport.current !== importId || controller.signal.aborted) return;
-              setProcessingMessage(`Stems are ready, but browser beat detection failed: ${message}`);
-            },
-          });
-        } catch (error) {
-          setProcessingMessage(`Stems are ready, but browser beat detection could not start: ${error instanceof Error ? error.message : String(error)}`);
-        }
+        setProcessingProgress(100);
+        setProcessingMessage("All stems and the backend's whole-song drum analysis are ready. The synchronized arrangement is ready.");
       },
       }, controller.signal);
     })().then((handle) => {

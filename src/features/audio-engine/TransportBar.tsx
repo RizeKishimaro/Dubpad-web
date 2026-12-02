@@ -17,20 +17,28 @@ export function TransportBar() {
   const currentTimeElement = useRef<HTMLSpanElement>(null);
   const progressElement = useRef<HTMLDivElement>(null);
   const displayedTime = useRef("");
-  durationRef.current = transport.duration;
 
-  useEffect(() => registerTransportFrameRenderer((position) => {
-    const timeLabel = formatTime(position);
-    if (currentTimeElement.current && displayedTime.current !== timeLabel) {
-      displayedTime.current = timeLabel;
-      currentTimeElement.current.textContent = timeLabel;
-    }
-    if (progressElement.current) {
-      const duration = durationRef.current;
-      const progress = duration > 0 ? (position / duration) * 100 : 0;
-      progressElement.current.style.transform = `scaleX(${progress / 100})`;
-    }
-  }), []);
+  useEffect(() => {
+    durationRef.current = transport.duration;
+  }, [transport.duration]);
+
+  useEffect(() => {
+    const unregister = registerTransportFrameRenderer((position) => {
+      const timeLabel = formatTime(position);
+      if (currentTimeElement.current && displayedTime.current !== timeLabel) {
+        displayedTime.current = timeLabel;
+        currentTimeElement.current.textContent = timeLabel;
+      }
+      if (progressElement.current) {
+        const duration = durationRef.current;
+        const progress = duration > 0 ? (position / duration) * 100 : 0;
+        progressElement.current.style.transform = `scaleX(${progress / 100})`;
+      }
+    });
+    return () => {
+      unregister();
+    };
+  }, []);
 
   return (
     <div className="transport-bar">
