@@ -350,7 +350,7 @@ export function buildSectionsFromBeatGrid(
   }
 
   for (const event of [...grid.analysis.beats, ...grid.analysis.downbeats]) {
-    if (!Number.isSafeInteger(event.samplePosition) || event.samplePosition < 0 || event.samplePosition > frames ||
+    if (!Number.isSafeInteger(event.samplePosition) || event.samplePosition < 0 || event.samplePosition >= frames ||
       !Number.isFinite(event.timeSeconds) || Math.round(event.timeSeconds * sampleRate) !== event.samplePosition) {
       throw new Error("Beat grid contains a timestamp that does not map to the original frame timeline.");
     }
