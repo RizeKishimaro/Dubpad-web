@@ -232,7 +232,10 @@ test("irregular or missing downbeats are used as supplied without inventing roun
   ]);
 });
 
-test("one beat segmentation uses beat frame positions and keeps an incomplete final beat", () => {
+test("one beat segmentation requires beat markers and keeps an incomplete final beat", () => {
+  expect(() => buildSectionSchedule("test", 1_000, 1_000, [], [0], "beat", 4)).toThrow(
+    "Whole-song drum beat analysis must complete before beat sectioning stems.",
+  );
   const sections = buildSectionSchedule("test", 1_000, 1_000, [0, 125, 250, 375, 500, 625, 750], [], "beat", 4);
   expect(sections.map(({ startSample, endSample }) => [startSample, endSample])).toEqual([
     [0, 125], [125, 250], [250, 375], [375, 500], [500, 625], [625, 750], [750, 1_000],
@@ -328,4 +331,50 @@ test("successful job recovers segments missed by WebSocket from the durable mani
   manifest = manifest.slice(0, 1);
   await expect(fetchSuccessfulJobAudio(job, fetcher, undefined, "1bar"))
     .rejects.toThrow("covers 4 of 8 source frames");
+});
+
+
+test("master sample ranges reject invalid, fractional, and out-of-source boundaries", async () => {
+  const { assertSourceRange, sampleToTimelineSeconds } = await import("../src/features/audio-engine/sourceMapping");
+  expect(() => assertSourceRange(0, 48_000, 48_000, 96_000)).not.toThrow();
+  expect(() => assertSourceRange(0.5, 48_000, 48_000, 96_000)).toThrow();
+  expect(() => assertSourceRange(48_000, 48_000, 48_000, 96_000)).toThrow();
+  expect(() => assertSourceRange(0, 96_001, 48_000, 96_000)).toThrow();
+  expect(sampleToTimelineSeconds(48_000, 48_000)).toBe(1);
+  expect(() => sampleToTimelineSeconds(-1, 48_000)).toThrow();
+});
+
+test("clip source mapping fails closed when a mapped frame leaves its buffer", () => {
+  expect(mapTimelineToClipSource({
+    timelinePosition: 5,
+    clipStartTime: 0,
+    sourceStartSample: 0,
+    bufferSampleRate: 48_000,
+    bufferLength: 48_000,
+  })).toBeNull();
+  expect(mapTimelineToClipSource({
+    timelinePosition: 1,
+    clipStartTime: 0,
+    sourceStartSample: 12_000,
+    bufferSampleRate: 48_000,
+    bufferLength: 48_000,
+  })).toEqual({
+    sourceOffsetSamples: 48_000,
+    sourceOffsetSeconds: 1,
+  });
+});
+
+test("section schedule requires whole-song drum downbeat detection", async () => {
+  const { buildSectionSchedule } = await import("../src/lib/backendSeparationClient");
+  expect(() => buildSectionSchedule("test-job", 48_000, 192_000, [0, 48_000, 96_000], [], "1bar", 4)).toThrow(
+    "Whole-song drum downbeat analysis must complete before sectioning stems.",
+  );
+  const sections = buildSectionSchedule("test-job", 48_000, 192_000, [0, 48_000, 96_000], [0, 96_000], "1bar", 4);
+  expect(sections[0].startSample).toBe(0);
+  expect(sections.at(-1)?.endSample).toBe(192_000);
+  expect(sections.every((section, index) =>
+    section.startTime === section.startSample / 48_000 &&
+    section.endTime === section.endSample / 48_000 &&
+    (index === 0 || sections[index - 1].endSample === section.startSample),
+  )).toBe(true);
 });

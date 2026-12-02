@@ -213,6 +213,14 @@ export function buildSectionSchedule(
     !Number.isInteger(beatsPerBar) || beatsPerBar <= 0) {
     throw new Error("Invalid source timeline for section generation.");
   }
+  // Arrangement construction is gated on the completed whole-song drum grid.
+  // A missing downbeat sequence is not repaired from a guessed BPM or chunk timing.
+  if (downbeatSamples.length === 0) {
+    throw new Error("Whole-song drum downbeat analysis must complete before sectioning stems.");
+  }
+  if (segmentSize === "beat" && beatSamples.length === 0) {
+    throw new Error("Whole-song drum beat analysis must complete before beat sectioning stems.");
+  }
   const sourceBoundaries = segmentSize === "beat"
     ? beatSamples
     : completeMissingDownbeats(beatSamples, downbeatSamples, beatsPerBar);
@@ -317,6 +325,9 @@ export function buildSectionsFromBeatGrid(
   if (!Number.isSafeInteger(sampleRate) || sampleRate <= 0 || !Number.isSafeInteger(frames) || frames <= 0 ||
     !Number.isSafeInteger(channels) || channels < 1 || durationSeconds !== frames / sampleRate) {
     throw new Error("Beat grid has invalid source audio metadata.");
+  }
+  if (!grid.analysis.downbeats.length) {
+    throw new Error("Whole-song drum downbeat analysis is incomplete; arrangement clips cannot be published.");
   }
   for (const name of STEM_NAMES) {
     if (stems[name].length !== channels || stems[name].some((channel) => channel.length !== frames)) {
@@ -660,11 +671,9 @@ export async function startBackendSeparation(
   };
   socket.onclose = () => {
     if (manualClose || completed || completion || signal?.aborted) return;
-    void (async () => {
-      await recoverBackendJob(job.id, signal);
-      completed = true;
-      callbacks.onComplete?.();
-    })().catch((error: unknown) => callbacks.onError?.(error instanceof Error ? error : new Error(String(error))));
+    // A WebSocket close is not job completion. Reconcile durable server state
+    // and load validated stems/beat grid through the same completion path.
+    void complete().catch(() => undefined);
   };
   const close = () => { manualClose = true; socket.close(); };
   signal?.addEventListener("abort", close, { once: true });
