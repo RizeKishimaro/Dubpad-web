@@ -80,7 +80,6 @@ class AudioEngine {
   private duration = 0;
 
   private animationFrame = 0;
-  private sectionSchedulerTimer: ReturnType<typeof setTimeout> | null = null;
   private generation = 0;
   private clipGenerationSequence = 0;
   private clipPlaybackGenerations = new Map<string, number>();
@@ -949,10 +948,6 @@ class AudioEngine {
         this.localPlaybackClipIds.delete(clip.id);
         this.pausedLocalOffsets.delete(clip.id);
         this.activeClipIds.delete(clip.id);
-        if (this.sources.size === 0 && this.mode === "arrangement" && this.hasNearFutureActiveClip()) {
-          this.freezeGroupClock();
-          this.waitingForAudio = true;
-        }
         this.syncTransport();
       }
     };
@@ -992,18 +987,6 @@ class AudioEngine {
 
   private cancelClock() {
     cancelAnimationFrame(this.animationFrame);
-    if (this.sectionSchedulerTimer !== null) {
-      clearTimeout(this.sectionSchedulerTimer);
-      this.sectionSchedulerTimer = null;
-    }
-  }
-
-  private hasNearFutureActiveClip(): boolean {
-    const position = this.getPosition();
-    return [...this.activeClipIds].some((clipId) => {
-      const clip = getClipState().clips[clipId];
-      return clip?.active && clip.endTime > position && clip.startTime <= position + 3;
-    });
   }
 
   private startClock() {
@@ -1015,8 +998,6 @@ class AudioEngine {
     }
 
     const generation = this.generation;
-    this.scheduleUpcomingSections(generation);
-
     const tick = () => {
       if (generation !== this.generation) return;
       if (this.globallyPaused) return;
@@ -1065,7 +1046,7 @@ class AudioEngine {
   }
 
   /**
-   * Keep section loading/scheduling off the per-frame visual loop. This timer
+   * Schedule every active stem belonging to one musical section as a group. This timer
    * only wakes a look-ahead scan; AudioContext.currentTime still determines
    * every source offset and scheduled start.
    */
@@ -1148,10 +1129,7 @@ class AudioEngine {
       // One snapshot for the entire section group: never let each stem use
       // its own fetch-completion time as a new timeline origin.
       const context = getAudioContext();
-      const sharedStartAt = Math.max(
-        requestedStartAt ?? 0,
-        context.currentTime + 0.05,
-      );
+      const sharedStartAt = requestedStartAt ?? context.currentTime + 0.05;
       let sharedTimelinePosition = this.getPositionAtContextTime(sharedStartAt);
       if (this.waitingForAudio && this.mode === "arrangement") {
         const heldPosition = this.getPosition();
@@ -1427,34 +1405,37 @@ class AudioEngine {
     }
 
     const playbackGeneration = this.generation;
-    // Load every stem needed at the initial playhead BEFORE starting the
-    // transport clock. This gives all four sources one shared future start.
-    const initialWindowEnd = fromTime + 3;
-    const initialClips = clips.filter((clip) =>
-      clip.endTime > fromTime && clip.startTime <= initialWindowEnd
-    );
-    await Promise.all(initialClips.map(async (clip) => {
+    // Prepare the complete active arrangement before starting its master clock.
+    // A rolling 3-second window let later sections acquire new AudioContext
+    // anchors after network/decode completion, causing gaps and section drift.
+    for (const clip of clips) this.activeClipIds.add(clip.id);
+    const preloadResults = await Promise.all(clips.map(async (clip) => {
       try {
-        await this.getClipBufferAsync(clip);
+        const buffer = this.getClipBuffer(clip) ?? await this.getClipBufferAsync(clip);
+        return { clip, buffer, error: null as unknown };
       } catch (error) {
-        console.error("[Audio playback] Initial arrangement segment failed to load", {
-          clipId: clip.id, stem: clip.stem, error,
-        });
+        return { clip, buffer: null, error };
       }
     }));
     if (playbackGeneration !== this.generation || this.mode !== "arrangement") return;
 
-    // Start the global clock only after initial stem buffers are ready.
+    const failed = preloadResults.filter((result) => !result.buffer);
+    if (failed.length) {
+      console.error("[Audio playback] Arrangement preload failed; refusing partial playback", {
+        failedClips: failed.map(({ clip, error }) => ({ clipId: clip.id, stem: clip.stem, error })),
+      });
+      this.syncTransport();
+      return;
+    }
+
+    // One immutable AudioContext anchor is shared by every section and stem.
     const initialStartAt = getAudioContext().currentTime + 0.05;
     this.beginTimeline(fromTime, initialStartAt);
-    for (const clip of clips) this.activeClipIds.add(clip.id);
-
-    const initialSectionIds = [...new Set(initialClips.map((clip) => clip.sectionId))];
-    const firstAudibleSection = initialSectionIds.find((sectionId) => {
-      const sectionClips = initialClips.filter((clip) => clip.sectionId === sectionId);
-      return sectionClips.some((clip) => clip.startTime <= fromTime && clip.endTime > fromTime);
-    }) ?? initialSectionIds[0];
-    await Promise.all(initialSectionIds.map((sectionId) =>
+    const sectionIds = [...new Set(clips.map((clip) => clip.sectionId))];
+    const firstAudibleSection = sectionIds.find((sectionId) =>
+      clips.some((clip) => clip.sectionId === sectionId && clip.startTime <= fromTime && clip.endTime > fromTime),
+    ) ?? sectionIds[0];
+    await Promise.all(sectionIds.map((sectionId) =>
       this.scheduleSection(
         sectionId,
         playbackGeneration,
@@ -1511,15 +1492,13 @@ class AudioEngine {
 
     const generation = this.generation;
     if (this.mode === "arrangement") {
-      const dueSections = new Set<string>();
+      const remainingSections = new Set<string>();
       for (const clipId of this.activeClipIds) {
         const clip = getClipState().clips[clipId];
         if (!clip?.active) this.activeClipIds.delete(clipId);
-        else if (clip.endTime > resumePosition && clip.startTime <= resumePosition + 3) {
-          dueSections.add(clip.sectionId);
-        }
+        else if (clip.endTime > resumePosition) remainingSections.add(clip.sectionId);
       }
-      await Promise.all([...dueSections].map((sectionId) =>
+      await Promise.all([...remainingSections].map((sectionId) =>
         this.scheduleSection(sectionId, generation, resumeStartAt)));
     } else {
       for (const clipId of this.activeClipIds) {
@@ -1580,15 +1559,13 @@ class AudioEngine {
 
     const generation = this.generation;
     if (this.mode === "arrangement") {
-      const dueSections = new Set<string>();
+      const remainingSections = new Set<string>();
       for (const clipId of this.activeClipIds) {
         const clip = getClipState().clips[clipId];
         if (!clip?.active) this.activeClipIds.delete(clipId);
-        else if (clip.endTime > nextPosition && clip.startTime <= nextPosition + 3) {
-          dueSections.add(clip.sectionId);
-        }
+        else if (clip.endTime > nextPosition) remainingSections.add(clip.sectionId);
       }
-      for (const sectionId of dueSections) {
+      for (const sectionId of remainingSections) {
         void this.scheduleSection(sectionId, generation, seekStartAt).catch((error) =>
           console.error("[Audio playback] Seek section scheduling failed", { sectionId, error }));
       }

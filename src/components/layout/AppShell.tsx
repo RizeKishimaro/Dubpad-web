@@ -41,6 +41,7 @@ declare global {
       seek: (position: number) => void;
       stop: () => void;
       installSyntheticProject: (timelineStart: number, durationSeconds: number) => string[];
+      installSyntheticMultiSectionProject: (durationSeconds: number, sectionCount: number) => string[];
       installRemoteSyntheticProject: (durationSeconds: number) => string[];
       replaceSyntheticProject: (timelineStart: number, durationSeconds: number) => string[];
       snapshot: () => {
@@ -201,6 +202,46 @@ export function AppShell() {
       return Object.keys(getClipState().clips);
     };
 
+    const installSyntheticMultiSectionProject = (durationSeconds: number, sectionCount: number) => {
+      audioEngine.stop();
+      audioEngine.clearPreparedBuffers();
+      resetClips();
+      const sampleRate = getAudioContext().sampleRate;
+      const totalFrames = Math.max(2, Math.round(durationSeconds * sampleRate));
+      const count = Math.max(1, Math.min(64, Math.floor(sectionCount)));
+      const boundaries = Array.from({ length: count + 1 }, (_, index) =>
+        Math.round(totalFrames * index / count));
+      const frequencies = { drums: 70, bass: 110, other: 220, vocals: 440 } as const;
+      const sections = boundaries.slice(0, -1).map((startSample, index) => {
+        const endSample = boundaries[index + 1];
+        const stems = Object.fromEntries(Object.entries(frequencies).map(([stem, frequency]) => {
+          const pcm = new Float32Array(endSample - startSample);
+          for (let frame = 0; frame < pcm.length; frame++) {
+            pcm[frame] = Math.sin(2 * Math.PI * frequency * (startSample + frame) / sampleRate) * 0.2;
+          }
+          return [stem, [pcm]];
+        })) as SeparatedSection["stems"];
+        return {
+          id: `e2e-multi-${index}-${Math.random().toString(36).slice(2)}`,
+          index,
+          startBar: index + 1,
+          endBar: index + 2,
+          startSample,
+          endSample,
+          startTime: startSample / sampleRate,
+          endTime: endSample / sampleRate,
+          sampleRate,
+          stems,
+        } satisfies SeparatedSection;
+      });
+      setArrangementSections(sections, "1bar");
+      for (const section of sections) {
+        audioEngine.prepareSection(section);
+        registerSectionClips(section);
+      }
+      return Object.keys(getClipState().clips);
+    };
+
     const installRemoteSyntheticProject = (durationSeconds: number) => {
       audioEngine.stop();
       audioEngine.clearPreparedBuffers();
@@ -234,6 +275,7 @@ export function AppShell() {
       seek: (position) => audioEngine.seek(position),
       stop: () => audioEngine.stop(),
       installSyntheticProject,
+      installSyntheticMultiSectionProject,
       installRemoteSyntheticProject,
       replaceSyntheticProject: installSyntheticProject,
       snapshot: () => ({

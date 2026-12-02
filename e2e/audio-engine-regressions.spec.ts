@@ -54,6 +54,7 @@ declare global {
       seek: (position: number) => void;
       stop: () => void;
       installSyntheticProject: (timelineStart: number, durationSeconds: number) => string[];
+      installSyntheticMultiSectionProject: (durationSeconds: number, sectionCount: number) => string[];
       installRemoteSyntheticProject: (durationSeconds: number) => string[];
       replaceSyntheticProject: (timelineStart: number, durationSeconds: number) => string[];
       snapshot: () => EngineSnapshot;
@@ -112,6 +113,36 @@ function fittedSineLagSamples(samples: number[], sampleRate: number, frequency: 
 }
 
 test.describe("Firefox Web Audio lifecycle", () => {
+  test("pre-schedules every section on one master anchor without section-boundary drift", async ({ page }) => {
+    await page.goto("/?e2e=1");
+    const ids = await page.evaluate(() =>
+      window.__SONICLAB_E2E__!.installSyntheticMultiSectionProject(4, 4),
+    );
+    expect(ids).toHaveLength(16);
+
+    await page.evaluate(() => window.__SONICLAB_E2E__!.playArrangement(0));
+    await expect.poll(async () => (await snapshot(page)).audioDiagnostics?.activeSourceCount)
+      .toBe(16);
+
+    const started = await snapshot(page);
+    const schedules = started.audioDiagnostics!.activeSchedules;
+    expect(schedules).toHaveLength(16);
+    const masterAnchors = schedules.map((schedule) => {
+      const clip = started.clips[schedule.clipId];
+      return schedule.scheduledContextTime - clip.startTime;
+    });
+    expect(Math.max(...masterAnchors) - Math.min(...masterAnchors))
+      .toBeLessThanOrEqual(1 / started.audioDiagnostics!.transportGroup!.sampleRate);
+
+    await page.waitForTimeout(3_200);
+    const later = await snapshot(page);
+    expect(later.audioDiagnostics?.transportGroup?.playing).toBe(true);
+    expect(later.transport.currentTime).toBeGreaterThan(3.0);
+    expect(later.audioDiagnostics?.activeSourceCount).toBeGreaterThan(0);
+
+    await page.evaluate(() => window.__SONICLAB_E2E__!.stop());
+    expect((await snapshot(page)).audioDiagnostics?.activeSourceCount).toBe(0);
+  });
   test("clips positioned at 10 and 30 seconds start immediately in buffer time", async ({ page }) => {
     await page.goto("/?e2e=1");
 
