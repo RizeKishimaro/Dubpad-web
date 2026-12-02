@@ -531,38 +531,33 @@ export async function segmentLoadedStemsAtDownbeats(
     }
   }
 
-  // Keep detector output in its original integer source-frame coordinate system.
-  const exactDownbeatFrames = downbeatFrames
-    .filter((frame) => Number.isSafeInteger(frame) && frame > 0 && frame < frameCount);
-  const boundaries = [0, ...exactDownbeatFrames, frameCount]
-    .sort((left, right) => left - right)
-    .filter((frame, index, all) => index === 0 || frame !== all[index - 1]);
-  const hasOpeningPickup = boundaries.length > 2 && boundaries[1] > 0;
-  const sections: SeparatedSection[] = [];
-  for (let index = 0; index < boundaries.length - 1; index++) {
-    const startSample = boundaries[index];
-    const endSample = boundaries[index + 1];
-    if (endSample <= startSample) continue;
-    sections.push({
-      id: `downbeat-${index}-${startSample}-${endSample}`,
-      index,
-      startBar: hasOpeningPickup ? index : index + 1,
-      endBar: (hasOpeningPickup ? index : index + 1) + 1,
-      startTime: startSample / sampleRate,
-      endTime: endSample / sampleRate,
-      startSample,
-      endSample,
-      sampleRate,
-      kind: hasOpeningPickup && index === 0 ? "pickup" : "bars",
-      // Timeline descriptors only: audio remains in the canonical master buffers.
-      usesMasterStemBuffer: true,
-      // Subarray views retain source-frame coordinates without copying PCM.
-      stems: Object.fromEntries(STEM_NAMES.map((stem) => [
-        stem,
-        full.stems[stem].map((channel) => channel.subarray(startSample, endSample)),
-      ])) as Record<StemName, Float32Array[]>,
-    });
-  }
+  // Keep detector output in its original integer source-frame coordinate system,
+  // but group several downbeat intervals into each arrangement clip. The
+  // project segment-size preference controls the grouping (1, 2, or 4 bars).
+  const project = getProjectState();
+  const segmentSize = project.segmentSize ?? "4bars";
+  const beatFrames = project.masterTimeline?.beatSamples ?? [];
+  const beatsPerBar = project.masterTimeline?.meter ?? 4;
+  const schedule = buildSectionSchedule(
+    "downbeat",
+    sampleRate,
+    frameCount,
+    beatFrames,
+    downbeatFrames.filter((frame) => Number.isSafeInteger(frame) && frame > 0 && frame < frameCount),
+    segmentSize,
+    beatsPerBar,
+  );
+  const sections: SeparatedSection[] = schedule.map((section) => ({
+    ...section,
+    sampleRate,
+    // Timeline descriptors only: audio remains in the canonical master buffers.
+    usesMasterStemBuffer: true,
+    // Subarray views retain source-frame coordinates without copying PCM.
+    stems: Object.fromEntries(STEM_NAMES.map((stem) => [
+      stem,
+      full.stems[stem].map((channel) => channel.subarray(section.startSample, section.endSample)),
+    ])) as Record<StemName, Float32Array[]>,
+  }));
   if (!sections.length || sections[0].startSample !== 0 || sections.at(-1)?.endSample !== frameCount ||
     sections.some((section, index) => index > 0 && sections[index - 1].endSample !== section.startSample)) {
     throw new Error("Downbeat segmentation did not preserve the complete source frame range.");
@@ -572,10 +567,8 @@ export async function segmentLoadedStemsAtDownbeats(
   audioEngine.clearPreparedBuffers();
   audioEngine.prepareMasterStems(full);
   resetClips();
-  // Each adjacent pair of detected downbeats is one measure-sized section.
-  setArrangementSections(sections, "1bar");
+  setArrangementSections(sections, segmentSize);
   for (const section of sections) {
-    audioEngine.prepareSection(section);
     registerSectionClips(section);
   }
   return sections;
