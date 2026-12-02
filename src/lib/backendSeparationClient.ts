@@ -520,6 +520,11 @@ export async function segmentLoadedStemsAtDownbeats(
     !Number.isSafeInteger(frameCount) || frameCount <= 0) {
     throw new Error("Cannot segment stems without valid source frame metadata.");
   }
+  if (downbeatFrames.length < 2 ||
+    downbeatFrames.some((frame, index) => !Number.isSafeInteger(frame) || frame < 0 ||
+      frame >= frameCount || (index > 0 && frame <= downbeatFrames[index - 1]))) {
+    throw new Error("Drum downbeats must be complete, strictly increasing parent sample frames before any track is split.");
+  }
   const sourceSections = Object.values(getProjectState().completedSections);
   const full = sourceSections.find((section) =>
     section.startSample === 0 && section.endSample === frameCount && section.sampleRate === sampleRate);
@@ -543,7 +548,7 @@ export async function segmentLoadedStemsAtDownbeats(
     sampleRate,
     frameCount,
     beatFrames,
-    downbeatFrames.filter((frame) => Number.isSafeInteger(frame) && frame > 0 && frame < frameCount),
+    downbeatFrames,
     segmentSize,
     beatsPerBar,
   );

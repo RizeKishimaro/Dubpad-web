@@ -217,26 +217,48 @@ export function setClientAnalysisTimeline(
 ) {
   if (!Number.isSafeInteger(sourceSampleRate) || sourceSampleRate <= 0 ||
     !Number.isSafeInteger(sourceFrameCount) || sourceFrameCount <= 0 ||
-    !Number.isFinite(analysis.duration) || analysis.duration <= 0) {
-    throw new Error("Client beat analysis has invalid source audio metadata.");
+    !Number.isFinite(analysis.duration) || analysis.duration <= 0 ||
+    Math.abs(analysis.duration - sourceFrameCount / sourceSampleRate) > 1 / sourceSampleRate) {
+    throw new Error("Drum analysis does not describe the complete parent source timeline.");
   }
-  const toSourceFrame = (seconds: number) => Math.max(
-    0,
-    Math.min(sourceFrameCount, Math.round(seconds * sourceSampleRate)),
-  );
-  const beatSamples = analysis.beats
-    .filter((seconds) => Number.isFinite(seconds) && seconds >= 0 && seconds <= analysis.duration)
-    .map(toSourceFrame);
-  const downbeatSamples = analysis.downbeats
-    .filter((seconds) => Number.isFinite(seconds) && seconds >= 0 && seconds <= analysis.duration)
-    .map(toSourceFrame);
-  const bars = analysis.bars
-    .map((bar) => ({
-      number: bar.number,
-      startSample: toSourceFrame(bar.start),
-      endSample: toSourceFrame(bar.end),
-    }))
-    .filter((bar) => bar.startSample < bar.endSample);
+  if (!Number.isInteger(analysis.meter) || analysis.meter < 2 ||
+    !Number.isFinite(analysis.bpm) || analysis.bpm <= 0 ||
+    !Number.isFinite(analysis.beatConfidence) || !Number.isFinite(analysis.downbeatConfidence)) {
+    throw new Error("Drum analysis metadata is incomplete.");
+  }
+
+  const toSourceFrame = (seconds: number, label: string) => {
+    if (!Number.isFinite(seconds) || seconds < 0 || seconds >= analysis.duration) {
+      throw new Error(`Detected ${label} time is outside the parent song.`);
+    }
+    const frame = Math.round(seconds * sourceSampleRate);
+    if (!Number.isSafeInteger(frame) || frame < 0 || frame >= sourceFrameCount) {
+      throw new Error(`Detected ${label} does not map to a valid parent sample frame.`);
+    }
+    return frame;
+  };
+  const convertOrdered = (times: number[], label: string, minimum: number) => {
+    if (times.length < minimum) {
+      throw new Error(`Drum analysis returned fewer than ${minimum} ${label} markers.`);
+    }
+    const frames = times.map((time) => toSourceFrame(time, label));
+    if (frames.some((frame, index) => index > 0 && frame <= frames[index - 1])) {
+      throw new Error(`Drum ${label} markers collapse or move backward on the parent sample clock.`);
+    }
+    return frames;
+  };
+
+  // Convert detector seconds once. From this point on, every track is cut by
+  // these exact integer parent frames; no per-stem millisecond offsets exist.
+  const beatSamples = convertOrdered(analysis.beats, "beat", analysis.meter * 2);
+  const downbeatSamples = convertOrdered(analysis.downbeats, "downbeat", 2);
+  const bars = analysis.bars.map((bar, index) => ({
+    number: bar.number,
+    startSample: toSourceFrame(bar.start, "bar"),
+    endSample: index + 1 < analysis.bars.length
+      ? toSourceFrame(analysis.bars[index + 1].start, "bar")
+      : sourceFrameCount,
+  })).filter((bar) => bar.startSample < bar.endSample);
 
   updateState({
     analysis,
@@ -257,7 +279,7 @@ export function setClientAnalysisTimeline(
       engine: "@audio/beat + @audio/mir-downbeat",
       engineVersion: "client",
       modelVersion: null,
-      inputStem: "mix",
+      inputStem: "drums",
     },
   });
 }

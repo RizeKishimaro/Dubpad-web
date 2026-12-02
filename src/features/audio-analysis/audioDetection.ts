@@ -30,18 +30,29 @@ type DetectionCallbacks = {
 };
 
 /**
- * Independent beat-grid detector. This deliberately does not call the previous
- * analysis client or the old downbeat model; bar phase is estimated from the
- * transient/low-frequency accent pattern on the detected beat grid.
+ * Detect one whole-song timeline from the separated drums stem.
+ * The caller supplies every channel from the canonical full-length parent
+ * stem, not a per-section crop. The worker receives copies so playback PCM
+ * remains owned by the audio engine.
  */
 export function detectAudioTimeline(
-  audio: AudioBuffer,
+  drumChannels: Float32Array[],
+  sampleRate: number,
   meter: number,
   callbacks: DetectionCallbacks,
 ): () => void {
+  if (!Number.isSafeInteger(sampleRate) || sampleRate <= 0) {
+    throw new Error("Drum timeline sample rate must be a positive integer.");
+  }
   if (!Number.isInteger(meter) || meter < 2 || meter > 7) {
     throw new Error("Meter must be an integer between 2 and 7.");
   }
+  if (!drumChannels.length || drumChannels.some((channel) =>
+    !(channel instanceof Float32Array) || channel.length !== drumChannels[0].length)) {
+    throw new Error("The complete drums stem must contain equally sized PCM channels.");
+  }
+  if (!drumChannels[0].length) throw new Error("The complete drums stem is empty.");
+
   const worker = new Worker(
     new URL("../../workers/audioDetection.worker.ts", import.meta.url),
     { type: "module" },
@@ -78,17 +89,16 @@ export function detectAudioTimeline(
   worker.onerror = (event) => {
     if (settled) return;
     settled = true;
-    callbacks.onError(event.message || "Audio detection worker failed.");
+    callbacks.onError(event.message || "Drum timeline worker failed.");
     worker.terminate();
   };
 
-  const channels = Array.from({ length: audio.numberOfChannels }, (_, index) =>
-    audio.getChannelData(index).slice());
+  const channels = drumChannels.map((channel) => channel.slice());
   worker.postMessage({
-    type: "detect-audio",
+    type: "detect-drums",
     jobId,
     channels,
-    sampleRate: audio.sampleRate,
+    sampleRate,
     meter,
   }, channels.map((channel) => channel.buffer));
 

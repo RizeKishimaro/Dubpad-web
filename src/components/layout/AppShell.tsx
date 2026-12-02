@@ -348,7 +348,7 @@ export function AppShell() {
       },
       onComplete: () => {
         if (activeImport.current !== importId) return;
-        setProcessingMessage("Stems are ready. Detecting beats in this browser…");
+        setProcessingMessage("Full stems are ready. Detecting the whole-song drum timeline…");
         setProcessingProgress(100);
         cancelCurrentJob.current = null;
         const completedSections = Object.values(getProjectState().completedSections)
@@ -362,7 +362,16 @@ export function AppShell() {
           return;
         }
         try {
-          cancelCurrentAnalysis.current = detectAudioTimeline(audio, 4, {
+          const fullSource = completedSections.find((section) =>
+          section.startSample === 0 && section.endSample === sourceFrameCount &&
+          section.sampleRate === sourceSampleRate);
+        const drumChannels = fullSource?.stems.drums;
+        if (!drumChannels?.length || drumChannels.some((channel) => channel.length !== sourceFrameCount)) {
+          setProcessingMessage("Stems are ready, but the full-length drums stem is missing or does not match the parent timeline.");
+          setProjectError("Cannot split tracks: the drums stem does not share the complete parent sample timeline.");
+          return;
+        }
+        cancelCurrentAnalysis.current = detectAudioTimeline(drumChannels, sourceSampleRate, 4, {
             onStatus: (_stage, message) => {
               if (activeImport.current === importId && !controller.signal.aborted) {
                 setProcessingMessage(`Stems ready · ${message}`);
@@ -381,7 +390,7 @@ export function AppShell() {
                   sourceFrameCount,
                 ).then(() => {
                   if (activeImport.current === importId && !controller.signal.aborted) {
-                    setProcessingMessage("Stems and browser beat analysis are ready.");
+                    setProcessingMessage("Drum timeline verified. All stem tracks were split on the same parent sample frames.");
                   }
                 }).catch((error: unknown) => {
                   if (activeImport.current === importId && !controller.signal.aborted) {

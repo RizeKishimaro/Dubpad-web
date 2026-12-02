@@ -1,7 +1,8 @@
 import { detect } from "@audio/beat";
+import downbeat from "@audio/mir-downbeat";
 
 type DetectionRequest = {
-  type: "detect-audio";
+  type: "detect-drums";
   jobId: string;
   channels: Float32Array[];
   sampleRate: number;
@@ -17,61 +18,54 @@ const scope = self as unknown as WorkerScope;
 
 scope.onmessage = (event: MessageEvent<DetectionRequest>) => {
   const request = event.data;
-  if (request.type !== "detect-audio") return;
+  if (request.type !== "detect-drums") return;
   const { jobId, sampleRate, meter } = request;
   const send = (message: Record<string, unknown>) => scope.postMessage({ ...message, jobId });
 
   try {
     if (!Number.isSafeInteger(sampleRate) || sampleRate <= 0 ||
       !Number.isInteger(meter) || meter < 2 || meter > 7) {
-      throw new Error("Invalid sample rate or time signature.");
+      throw new Error("Invalid drums sample rate or time signature.");
     }
     const samples = downmix(request.channels);
-    if (samples.length < sampleRate * 2) throw new Error("Audio is too short for beat detection.");
-
-    send({ type: "status", stage: "beat-grid", message: "Detecting the beat grid…" });
-    const detected = detect(samples, { fs: sampleRate });
-    const beats = Array.from(detected.beats).filter(Number.isFinite)
-      .filter((time, index, all) => time >= 0 && time < samples.length / sampleRate &&
-        (index === 0 || time > all[index - 1]));
-    const onsets = Array.from(detected.onsets).filter(Number.isFinite);
-    if (beats.length < meter * 2) {
-      throw new Error("Not enough reliable beat markers to construct bars.");
+    const duration = samples.length / sampleRate;
+    if (samples.length < sampleRate * 2) {
+      throw new Error("The full drums stem is too short for beat detection.");
     }
 
-    send({ type: "status", stage: "bar-phase", message: "Finding bar starts from rhythmic accents…" });
-    const beatFeatures = beats.map((time) => accentAt(samples, sampleRate, time));
-    const phaseScores = Array.from({ length: meter }, (_, phase) => {
-      const values = beatFeatures.filter((_value, index) => index % meter === phase);
-      return values.length ? mean(values) : Number.NEGATIVE_INFINITY;
-    });
-    const ranked = phaseScores.map((score, phase) => ({ score, phase }))
-      .sort((a, b) => b.score - a.score);
-    const phase = ranked[0].phase;
-    const baseline = mean(phaseScores.filter(Number.isFinite));
-    const spread = Math.max(1e-9, Math.abs(baseline));
-    const downbeatConfidence = Math.max(0, Math.min(1, (ranked[0].score - ranked[1].score) / spread));
-    const downbeats = beats.filter((_time, index) => index % meter === phase);
-    if (downbeats.length < 2) throw new Error("Could not identify at least two bar boundaries.");
+    send({ type: "status", stage: "drum-beats", message: "Detecting beats across the complete drums stem…" });
+    const beatResult = detect(samples, { fs: sampleRate });
+    const beats = Array.from(beatResult.beats);
+    const onsets = Array.from(beatResult.onsets);
 
-    const duration = samples.length / sampleRate;
-    const bars = downbeats.map((start, index) => {
-      const end = downbeats[index + 1] ?? duration;
-      return {
-        number: index + 1,
-        start,
-        end,
-        beats: beats.filter((beat) => beat >= start && beat < end),
-      };
-    });
+    if (beats.length < meter * 2) {
+      throw new Error("The drums stem did not produce enough whole-song beat markers.");
+    }
+    assertOrderedTimes(beats, duration, "beat");
+    assertOrderedTimes(onsets, duration, "onset");
+
+    send({ type: "status", stage: "drum-downbeats", message: "Detecting bar starts from the complete drums stem…" });
+    const result = downbeat(samples, { beats, fs: sampleRate, meter });
+    const downbeats = Array.from(result.downbeats);
+    if (downbeats.length < 2) {
+      throw new Error("Drum downbeat detection must return at least two complete bar boundaries.");
+    }
+    assertOrderedTimes(downbeats, duration, "downbeat");
+
+    const bars = downbeats.map((start, index) => ({
+      number: index + 1,
+      start,
+      end: downbeats[index + 1] ?? duration,
+      beats: beats.filter((beat) => beat >= start && beat < (downbeats[index + 1] ?? duration)),
+    }));
 
     send({
       type: "complete",
-      bpm: detected.bpm,
-      beatConfidence: detected.confidence,
-      downbeatConfidence,
-      meter,
-      phase,
+      bpm: beatResult.bpm,
+      beatConfidence: beatResult.confidence,
+      downbeatConfidence: result.confidence,
+      meter: result.meter,
+      phase: result.phase,
       beats,
       onsets,
       downbeats,
@@ -84,10 +78,10 @@ scope.onmessage = (event: MessageEvent<DetectionRequest>) => {
 };
 
 function downmix(channels: Float32Array[]) {
-  if (!channels.length) throw new Error("No audio channels were provided.");
+  if (!channels.length) throw new Error("The complete drums stem has no channels.");
   const frames = channels[0].length;
   if (!frames || channels.some((channel) => channel.length !== frames)) {
-    throw new Error("Audio channels have inconsistent frame counts.");
+    throw new Error("Drums channels have inconsistent source frame counts.");
   }
   const mono = new Float32Array(frames);
   const scale = 1 / channels.length;
@@ -97,41 +91,14 @@ function downmix(channels: Float32Array[]) {
   return mono;
 }
 
-/** Measure beat-local attack energy, weighted toward kick/bass frequencies. */
-function accentAt(samples: Float32Array, sampleRate: number, time: number) {
-  const center = Math.max(1, Math.min(samples.length - 1, Math.round(time * sampleRate)));
-  const window = Math.max(16, Math.round(sampleRate * 0.045));
-  const beforeStart = Math.max(0, center - window);
-  const afterEnd = Math.min(samples.length, center + window);
-  let before = 0;
-  let after = 0;
-  let lowBefore = 0;
-  let lowAfter = 0;
-  let previousBefore = 0;
-  let previousAfter = 0;
-  for (let i = beforeStart; i < center; i++) {
-    const value = samples[i];
-    before += value * value;
-    const low = i === beforeStart ? value : value * 0.18 + previousBefore * 0.82;
-    lowBefore += low * low;
-    previousBefore = low;
+function assertOrderedTimes(times: number[], duration: number, label: string) {
+  let previous = -1;
+  for (const time of times) {
+    if (!Number.isFinite(time) || time < 0 || time >= duration || time <= previous) {
+      throw new Error(`Detected ${label} markers must be finite, in range, and strictly increasing.`);
+    }
+    previous = time;
   }
-  for (let i = center; i < afterEnd; i++) {
-    const value = samples[i];
-    after += value * value;
-    const low = i === center ? value : value * 0.18 + previousAfter * 0.82;
-    lowAfter += low * low;
-    previousAfter = low;
-  }
-  const beforeRms = Math.sqrt(before / Math.max(1, center - beforeStart));
-  const afterRms = Math.sqrt(after / Math.max(1, afterEnd - center));
-  const lowBeforeRms = Math.sqrt(lowBefore / Math.max(1, center - beforeStart));
-  const lowAfterRms = Math.sqrt(lowAfter / Math.max(1, afterEnd - center));
-  return Math.max(0, afterRms - beforeRms) + 0.65 * Math.max(0, lowAfterRms - lowBeforeRms);
-}
-
-function mean(values: number[]) {
-  return values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : 0;
 }
 
 export {};
