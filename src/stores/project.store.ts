@@ -83,7 +83,7 @@ const initialState: ProjectState = {
   timelineCorrections: {},
   beatSnapMode: "off",
   downbeatPhaseOffsetSamples: 0,
-  segmentSize: "4bars",
+  segmentSize: "1bar",
   sections: [],
   completedSections: {},
   sectionProgress: {},

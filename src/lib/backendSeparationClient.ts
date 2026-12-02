@@ -81,7 +81,7 @@ export async function restoreLastServerProject(signal?: AbortSignal): Promise<bo
     timelineCorrections: saved.timelineCorrections ?? {},
     beatSnapMode: saved.beatSnapMode ?? "off",
     downbeatPhaseOffsetSamples: saved.downbeatPhaseOffsetSamples ?? 0,
-    segmentSize: saved.segmentSize ?? "4bars",
+    segmentSize: saved.segmentSize ?? "1bar",
     sections: saved.sections ?? [],
     status: "imported",
   }, []);
@@ -206,7 +206,7 @@ export function buildSectionSchedule(
   frames: number,
   beatSamples: number[],
   downbeatSamples: number[],
-  segmentSize: ArrangementSegmentSize = "4bars",
+  segmentSize: ArrangementSegmentSize = "1bar",
   beatsPerBar = 4,
 ): SeparationSection[] {
   if (!Number.isSafeInteger(sampleRate) || sampleRate <= 0 || !Number.isSafeInteger(frames) || frames <= 0 ||
@@ -535,7 +535,7 @@ export async function segmentLoadedStemsAtDownbeats(
   // but group several downbeat intervals into each arrangement clip. The
   // project segment-size preference controls the grouping (1, 2, or 4 bars).
   const project = getProjectState();
-  const segmentSize = project.segmentSize ?? "4bars";
+  const segmentSize = project.segmentSize ?? "1bar";
   const beatFrames = project.masterTimeline?.beatSamples ?? [];
   const beatsPerBar = project.masterTimeline?.meter ?? 4;
   const schedule = buildSectionSchedule(
