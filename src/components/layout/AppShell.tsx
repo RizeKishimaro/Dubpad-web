@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
   getClipState,
-  restoreClipSnapshot,
   registerSectionClips,
   resetClips,
   setClipStartTime,
@@ -13,21 +12,18 @@ import { analyzeAudio } from "../../features/audio-analysis/analysisClient";
 import { audioEngine } from "../../features/audio-engine/AudioEngine";
 import { getAudioContext } from "../../features/audio-engine/AudioContextManager";
 import { API_BASE_URL } from "../../lib/api";
-import { recoverBackendJob, restoreLastServerProject, segmentLoadedStemsAtDownbeats, startBackendSeparationFromFile } from "../../lib/backendSeparationClient";
+import { restoreLastServerProject, segmentLoadedStemsAtDownbeats, startBackendSeparationFromFile } from "../../lib/backendSeparationClient";
 import { getTransportSnapshot } from "../../stores/transport.store";
 import type { SeparatedSection } from "../../features/stem-separation/separationScheduler";
 import {
   setArrangementSections,
   setImportedAudio,
-  setProjectError,
   setProjectStatus,
   setServerSaveStatus,
   setClientAnalysisTimeline,
   getProjectState,
-  restoreProjectSnapshot,
   useProjectStoreSelector,
 } from "../../stores/project.store";
-import { loadLocalProject } from "../../lib/localProjectStore";
 
 import { SongCanvas } from "../../features/song-canvas/components/SongCanvas";
 import { getArrangementRenderCount } from "../../features/song-canvas/components/arrangementMetrics";
@@ -152,42 +148,16 @@ export function AppShell() {
     project.timelineCorrections, project.beatSnapMode, project.downbeatPhaseOffsetSamples,
     project.segmentSize, project.sections, project.status]);
 
+  // Audio and project recovery use the backend only. No browser database is
+  // opened or written during startup; decoded PCM remains in memory.
   useEffect(() => {
-    let cancelled = false;
     const recoveryController = new AbortController();
-    void (async () => {
-      try {
-        if (await restoreLastServerProject(recoveryController.signal) || cancelled) return;
-      } catch (error) {
-        if (!recoveryController.signal.aborted) console.warn("Could not restore the server project; checking legacy local data", error);
+    void restoreLastServerProject(recoveryController.signal).catch((error: unknown) => {
+      if (!recoveryController.signal.aborted) {
+        console.warn("Could not restore the server project", error);
       }
-      const saved = await loadLocalProject();
-      if (!saved || cancelled || getProjectState().file) return;
-      // Legacy IndexedDB records are metadata only. Audio assets and decoded
-      // stems must be restored through the backend, never from local storage.
-      const file = new File([], saved.project.fileName, { type: saved.project.fileType });
-      const restoredState = {
-        ...saved.project.state,
-        backendProjectId: null,
-        serverSaveStatus: "idle" as const,
-        segmentSize: saved.project.state.segmentSize ?? "4bars" as const,
-        status: "imported" as const,
-      };
-      restoreProjectSnapshot(file, null, restoredState, []);
-      restoreClipSnapshot(saved.project.clips);
-      if (saved.project.backendJobId) {
-        void recoverBackendJob(saved.project.backendJobId, recoveryController.signal)
-          .catch((error: unknown) => {
-            if (recoveryController.signal.aborted) return;
-            const message = error instanceof Error ? error.message : String(error);
-            setProjectError(`Could not restore backend stems and beat grid: ${message}`);
-            console.warn("Could not restore backend stems and beat grid", error);
-          });
-      } else {
-        setProjectError("This legacy local project has no server audio reference. Re-import its source audio to prepare stems.");
-      }
-    })().catch((error: unknown) => console.warn("Could not restore DubPad project", error));
-    return () => { cancelled = true; recoveryController.abort(); };
+    });
+    return () => recoveryController.abort();
   }, []);
 
   useEffect(() => {

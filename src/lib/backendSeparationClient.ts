@@ -15,7 +15,6 @@ import {
   restoreProjectSnapshot,
   type ProjectState,
 } from "../stores/project.store";
-import { saveBackendJobId } from "./localProjectStore";
 
 const BACKEND_API_BASE = API_BASE_URL;
 const STEM_NAMES = ["drums", "bass", "other", "vocals"] as const;
@@ -606,7 +605,6 @@ export async function startBackendSeparation(
     signal,
   });
   const job = await responseJson<BackendJob>(response, "Could not create separation job");
-  await saveBackendJobId(job.id);
   setProjectStatus("separating");
 
   const socket = new WebSocket(websocketUrl(`jobs/${encodeURIComponent(job.id)}/events`));
