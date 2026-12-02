@@ -22,6 +22,11 @@ import {
   type BackendJob,
 } from "../src/lib/backendSeparationClient";
 import type { BeatGrid } from "../src/features/audio-analysis/beatGrid";
+import {
+  getProjectState,
+  resetProject,
+  setBackendAnalysisTimeline,
+} from "../src/stores/project.store";
 
 test("timeline-to-buffer mapping uses clip source origin and buffer sample rate at 1x", () => {
   const mapping = mapTimelineToClipSource({
@@ -170,7 +175,7 @@ test("full-stem backend beat-grid slicing uses identical integer frame boundarie
     analysis: {
       engine: "beat-this-rs", engineVersion: "1", modelVersion: "full", inputStem: "drums",
       bpm: 120, beatsPerBar: 4, beats: [],
-      downbeats: [2, 5, 8].map((samplePosition, index) => ({ samplePosition, timeSeconds: samplePosition / 10, bar: index + 1 })),
+      downbeats: [2, 5, 8].map((samplePosition) => ({ samplePosition, timeSeconds: samplePosition / 10 })),
       metadata: null,
     },
   };
@@ -239,6 +244,49 @@ test("one beat segmentation requires beat markers and keeps an incomplete final 
   expect(sections.map(({ startSample, endSample }) => [startSample, endSample])).toEqual([
     [0, 125], [125, 250], [250, 375], [375, 500], [500, 625], [625, 750], [750, 1_000],
   ]);
+});
+
+test("backend master timeline retains exact integer detector sample positions", () => {
+  const grid: BeatGrid = {
+    schemaVersion: 1,
+    jobId: "job-frames",
+    projectId: "project-frames",
+    audio: {
+      sampleRate: 48_000,
+      channels: 2,
+      frames: 480_000,
+      durationSeconds: 10,
+      samplePositionUnit: "frames",
+      stems: { drums: "/drums", bass: "/bass", other: "/other", vocals: "/vocals" },
+    },
+    analysis: {
+      engine: "beat-this-rs",
+      engineVersion: "1.1.0",
+      modelVersion: "test",
+      inputStem: "drums",
+      bpm: 120,
+      beatsPerBar: 4,
+      beats: [
+        { timeSeconds: 0.123, samplePosition: 5_904 },
+        { timeSeconds: 0.623, samplePosition: 29_904 },
+      ],
+      downbeats: [
+        { timeSeconds: 0.123, samplePosition: 5_904 },
+        { timeSeconds: 2.123, samplePosition: 101_904 },
+      ],
+      metadata: null,
+    },
+  };
+  resetProject();
+  setBackendAnalysisTimeline(grid);
+  const timeline = getProjectState().masterTimeline;
+  expect(timeline?.beatSamples).toEqual([5_904, 29_904]);
+  expect(timeline?.downbeatSamples).toEqual([5_904, 101_904]);
+  expect(timeline?.bars.map(({ startSample, endSample }) => [startSample, endSample]))
+    .toEqual([[5_904, 101_904], [101_904, 480_000]]);
+  expect(getProjectState().beatMarkerGrid?.engine).toBe("beat-this-rs");
+  expect(getProjectState().beatMarkerGrid?.inputStem).toBe("drums");
+  resetProject();
 });
 
 test("successful jobs use the backend whole-song drum grid as the authoritative timeline", async () => {
