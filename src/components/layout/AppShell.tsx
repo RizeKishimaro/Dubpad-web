@@ -291,8 +291,10 @@ export function AppShell() {
       },
       onStemCompleted: (stem, metadata) => {
         if (activeImport.current !== importId) return;
-        const frameRange = metadata?.source_sample_start !== undefined && metadata.source_sample_end !== undefined
-          ? `source frames [${metadata.source_sample_start}, ${metadata.source_sample_end})`
+        const sourceStart = metadata?.source_sample_start;
+        const sourceEnd = metadata?.source_sample_end;
+        const frameRange = sourceStart !== undefined && sourceEnd !== undefined
+          ? `source frames [${sourceStart}, ${sourceEnd})`
           : "source-frame metadata unavailable";
         const frameCount = metadata?.frame_count !== undefined ? `${metadata.frame_count} frames` : "frame count unavailable";
         setProcessingMessage(`${stem.toUpperCase()} stem staged (${frameCount}; ${frameRange}); waiting for the whole-song drum grid before arrangement publication.`);
