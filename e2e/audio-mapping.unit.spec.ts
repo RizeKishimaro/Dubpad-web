@@ -292,7 +292,7 @@ test("clip source mapping fails closed when a mapped frame leaves its buffer", (
 test("section schedule requires browser whole-song downbeat detection", async () => {
   const { buildSectionSchedule } = await import("../src/lib/backendSeparationClient");
   expect(() => buildSectionSchedule("test-job", 48_000, 192_000, [0, 48_000, 96_000], [], "1bar", 4)).toThrow(
-    "Whole-song downbeat analysis must complete before sectioning stems.",
+    "Whole-song browser downbeat analysis must complete before sectioning stems.",
   );
   const sections = buildSectionSchedule("test-job", 48_000, 192_000, [0, 48_000, 96_000], [0, 96_000], "1bar", 4);
   expect(sections[0].startSample).toBe(0);
