@@ -218,6 +218,9 @@ export function buildSectionSchedule(
   if (downbeatSamples.length === 0) {
     throw new Error("Whole-song drum downbeat analysis must complete before sectioning stems.");
   }
+  if (segmentSize === "beat" && beatSamples.length === 0) {
+    throw new Error("Whole-song drum beat analysis must complete before beat sectioning stems.");
+  }
   const sourceBoundaries = segmentSize === "beat"
     ? beatSamples
     : completeMissingDownbeats(beatSamples, downbeatSamples, beatsPerBar);
