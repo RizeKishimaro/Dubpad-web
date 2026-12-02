@@ -1,5 +1,4 @@
 import { API_BASE_URL } from "./api";
-import type { BeatGrid } from "../features/audio-analysis/beatGrid";
 import type { AnalysisResult } from "../features/audio-analysis/analysisClient";
 import { audioEngine } from "../features/audio-engine/AudioEngine";
 import type { SeparationSection, StemName } from "../features/stem-separation/chunkEngine";
@@ -12,7 +11,6 @@ import {
   addSeparatedSection,
   setBackendProjectId,
   setClientAnalysisTimeline,
-  setBackendAnalysisTimeline,
   setArrangementSections,
   setProjectError,
   setProjectStatus,
@@ -33,8 +31,7 @@ export type BackendJob = {
   error_message: string | null;
   result_metadata: {
     projectId?: string;
-    analysisUrl?: string;
-    stems?: Partial<Record<StemName, {
+      stems?: Partial<Record<StemName, {
       url?: string;
       sampleRate?: number;
       channels?: number;
@@ -404,45 +401,6 @@ export function segmentLoadedStemsAtDownbeats(
   return sections;
 }
 
-export function buildSectionsFromBeatGrid(
-  jobId: string,
-  grid: BeatGrid,
-  stems: Record<StemName, Float32Array[]>,
-  segmentSize: ArrangementSegmentSize = "4bars",
-): SeparatedSection[] {
-  const { sampleRate, frames, channels, durationSeconds } = grid.audio;
-  if (!Number.isSafeInteger(sampleRate) || sampleRate <= 0 || !Number.isSafeInteger(frames) || frames <= 0 ||
-    !Number.isSafeInteger(channels) || channels < 1 || durationSeconds !== frames / sampleRate) {
-    throw new Error("Beat grid has invalid source audio metadata.");
-  }
-  if (!grid.analysis.downbeats.length) {
-    throw new Error("Whole-song drum downbeat analysis is incomplete; arrangement clips cannot be published.");
-  }
-  for (const name of STEM_NAMES) {
-    if (stems[name].length !== channels || stems[name].some((channel) => channel.length !== frames)) {
-      throw new Error(`${name} stem does not match the shared source sample timeline.`);
-    }
-  }
-
-  for (const event of [...grid.analysis.beats, ...grid.analysis.downbeats]) {
-    if (!Number.isSafeInteger(event.samplePosition) || event.samplePosition < 0 || event.samplePosition >= frames ||
-      !Number.isFinite(event.timeSeconds) || Math.round(event.timeSeconds * sampleRate) !== event.samplePosition) {
-      throw new Error("Beat grid contains a timestamp that does not map to the original frame timeline.");
-    }
-  }
-  const schedule = buildSectionSchedule(jobId, sampleRate, frames,
-    grid.analysis.beats.map((beat) => beat.samplePosition),
-    grid.analysis.downbeats.map((beat) => beat.samplePosition), segmentSize, grid.analysis.beatsPerBar);
-  return schedule.map((section) => {
-    return {
-      ...section,
-      sampleRate,
-      stems: Object.fromEntries(STEM_NAMES.map((name) => [name, stems[name].map((channel) => channel.slice(section.startSample, section.endSample))])) as Record<StemName, Float32Array[]>,
-    };
-  });
-}
-
-/** Re-segment already loaded PCM locally; this performs no network requests. */
 export function regroupSectionsFromTimeline(
   sections: SeparatedSection[],
   sampleRate: number,
@@ -576,77 +534,6 @@ export async function fetchSuccessfulJobAudio(
     stems,
   };
   return { sections: [section] };
-}
-
-export function validateBeatGrid(grid: BeatGrid, job: BackendJob): BeatGrid {
-  if (job.status !== "SUCCEEDED") {
-    throw new Error("A whole-song drum grid is available only after the backend job succeeds.");
-  }
-  if (grid.schemaVersion !== 1 || grid.jobId !== job.id || grid.projectId !== job.project_id) {
-    throw new Error("Backend beat grid does not belong to this completed job and project.");
-  }
-
-  const { sampleRate, channels, frames, durationSeconds, samplePositionUnit } = grid.audio;
-  if (samplePositionUnit !== "frames" ||
-    !Number.isSafeInteger(sampleRate) || sampleRate <= 0 ||
-    !Number.isSafeInteger(channels) || channels < 1 || channels > 2 ||
-    !Number.isSafeInteger(frames) || frames <= 0 ||
-    !Number.isFinite(durationSeconds) ||
-    Math.abs(durationSeconds - frames / sampleRate) > 1 / sampleRate) {
-    throw new Error("Backend beat grid has invalid original-source audio metadata.");
-  }
-
-  const drumManifest = job.result_metadata.stems?.drums;
-  if (!drumManifest || drumManifest.sampleRate !== sampleRate ||
-    drumManifest.channels !== channels || drumManifest.frames !== frames) {
-    throw new Error("Backend beat grid does not match the completed drums stem source timeline.");
-  }
-  if (grid.analysis.inputStem !== "drums") {
-    throw new Error("DubPad requires whole-song drum analysis, not analysis of the original mix.");
-  }
-  if (!Number.isInteger(grid.analysis.beatsPerBar) ||
-    grid.analysis.beatsPerBar < 2 || grid.analysis.beatsPerBar > 12) {
-    throw new Error("Backend beat grid has an invalid beats-per-bar value.");
-  }
-  if (grid.analysis.bpm !== null &&
-    (!Number.isFinite(grid.analysis.bpm) || grid.analysis.bpm <= 0)) {
-    throw new Error("Backend beat grid has an invalid tempo.");
-  }
-
-  const validateEvents = (events: BeatGrid["analysis"]["beats"], label: string) => {
-    if (!Array.isArray(events)) throw new Error(`Backend ${label} events are missing.`);
-    let previousSample = -1;
-    for (const [index, event] of events.entries()) {
-      if (!Number.isSafeInteger(event.samplePosition) ||
-        event.samplePosition < 0 || event.samplePosition >= frames ||
-        !Number.isFinite(event.timeSeconds) ||
-        Math.round(event.timeSeconds * sampleRate) !== event.samplePosition ||
-        event.samplePosition <= previousSample) {
-        throw new Error(`Backend ${label} event ${index} is not a strictly increasing source-frame timestamp.`);
-      }
-      previousSample = event.samplePosition;
-    }
-  };
-  validateEvents(grid.analysis.beats, "beat");
-  validateEvents(grid.analysis.downbeats, "downbeat");
-  if (grid.analysis.downbeats.length === 0) {
-    throw new Error("Whole-song drum downbeat analysis is required before arrangement sectioning.");
-  }
-
-  return grid;
-}
-
-export async function fetchJobBeatGrid(
-  job: BackendJob,
-  fetcher: typeof fetch = fetch,
-  signal?: AbortSignal,
-): Promise<BeatGrid> {
-  const analysisUrl = job.result_metadata?.analysisUrl ?? `/jobs/${encodeURIComponent(job.id)}/analysis`;
-  const grid = await responseJson<BeatGrid>(
-    await fetcher(apiUrl(analysisUrl), { signal }),
-    "Could not retrieve the backend whole-song drum analysis",
-  );
-  return validateBeatGrid(grid, job);
 }
 
 async function loadSuccessfulJob(job: BackendJob, signal?: AbortSignal): Promise<SeparatedSection[]> {
