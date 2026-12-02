@@ -375,7 +375,8 @@ export function AppShell() {
                 setClientAnalysisTimeline(analysis, sourceSampleRate, sourceFrameCount);
                 setProcessingMessage("Beat analysis complete. Preparing synchronized stem sections…");
                 void segmentLoadedStemsAtDownbeats(
-                  analysis.downbeats,
+                  getProjectState().masterTimeline?.downbeatSamples ??
+                    analysis.downbeats.map((time) => Math.round(time * sourceSampleRate)),
                   sourceSampleRate,
                   sourceFrameCount,
                 ).then(() => {

@@ -506,7 +506,7 @@ async function loadSuccessfulJob(job: BackendJob, signal?: AbortSignal): Promise
 
 /** Slice the decoded full-length stems using one downbeat-derived source-frame grid. */
 export async function segmentLoadedStemsAtDownbeats(
-  downbeatTimes: number[],
+  downbeatFrames: number[],
   sampleRate: number,
   frameCount: number,
 ): Promise<SeparatedSection[]> {
@@ -525,11 +525,10 @@ export async function segmentLoadedStemsAtDownbeats(
     }
   }
 
-  const downbeatFrames = downbeatTimes
-    .filter((time) => Number.isFinite(time) && time > 0 && time < frameCount / sampleRate)
-    .map((time) => Math.round(time * sampleRate))
+  // Keep detector output in its original integer source-frame coordinate system.
+  const exactDownbeatFrames = downbeatFrames
     .filter((frame) => Number.isSafeInteger(frame) && frame > 0 && frame < frameCount);
-  const boundaries = [0, ...downbeatFrames, frameCount]
+  const boundaries = [0, ...exactDownbeatFrames, frameCount]
     .sort((left, right) => left - right)
     .filter((frame, index, all) => index === 0 || frame !== all[index - 1]);
   const hasOpeningPickup = boundaries.length > 2 && boundaries[1] > 0;
@@ -722,7 +721,8 @@ export async function recoverBackendJob(jobId: string, signal?: AbortSignal): Pr
   const savedAnalysis = getProjectState().analysis;
   if (savedAnalysis && sections[0]) {
     await segmentLoadedStemsAtDownbeats(
-      savedAnalysis.downbeats,
+      getProjectState().masterTimeline?.downbeatSamples ??
+        savedAnalysis.downbeats.map((time) => Math.round(time * sections[0].sampleRate)),
       sections[0].sampleRate,
       sections[0].endSample,
     );
