@@ -19,6 +19,7 @@ import {
   buildSectionSchedule,
   decodeStemWav,
   fetchJobBeatGrid,
+  fetchSuccessfulJobAudio,
   type BackendJob,
 } from "../src/lib/backendSeparationClient";
 import type { BeatGrid } from "../src/features/audio-analysis/beatGrid";
@@ -354,6 +355,12 @@ test("successful jobs use the backend whole-song drum grid as the authoritative 
 
   expect(await fetchJobBeatGrid(job, fetcher)).toEqual(grid);
   expect(requests).toEqual([`/api/v1/jobs/${jobId}/analysis`]);
+
+  const incompleteManifest = structuredClone(job);
+  incompleteManifest.result_metadata.stems!.drums!.sourceSampleEnd = 7;
+  await expect(fetchSuccessfulJobAudio(incompleteManifest, fetcher)).rejects.toThrow(
+    "missing valid full-length drums stem metadata",
+  );
 
   const mixAnalysis = structuredClone(grid);
   mixAnalysis.analysis.inputStem = "mix" as "drums";
