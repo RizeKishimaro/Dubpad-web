@@ -52,7 +52,7 @@ const waveformCache = new WeakMap<Float32Array, Map<string, string>>();
 function getWaveformPath(
   channel: Float32Array,
   width = 180,
-  height = 44,
+  height = 30,
   samples = 90,
   rangeStart = 0,
   rangeEnd = channel.length,
@@ -298,6 +298,7 @@ function SectionClip({
   clip,
   sectionStart,
   sectionEnd,
+  sectionStartSample,
   channels,
   sectionId,
   transport,
@@ -305,6 +306,7 @@ function SectionClip({
   clip: AudioClip;
   sectionStart: number;
   sectionEnd: number;
+  sectionStartSample: number;
   channels?: Float32Array[];
   sectionId: string;
   transport: TransportState;
@@ -345,9 +347,14 @@ function SectionClip({
     };
   }, [channel, clip.stem, sectionId, serverPeaks]);
 
+  // Master-buffer clips store absolute source frames, while each section's
+  // waveform channel is a zero-copy view beginning at sectionStartSample.
+  // Convert clip boundaries into that view's local frame coordinates.
+  const waveformStart = Math.max(0, clip.sourceStartSample - sectionStartSample);
+  const waveformEnd = Math.min(channel?.length ?? 0, clip.sourceEndSample - sectionStartSample);
   const path = channel
-    ? getWaveformPath(channel, 180, 44, 90, clip.sourceStartSample, clip.sourceEndSample)
-    : getWaveformPathFromPeaks(serverPeaks ?? []);
+    ? getWaveformPath(channel, 180, 30, 90, waveformStart, waveformEnd)
+    : getWaveformPathFromPeaks(serverPeaks ?? [], 180, 30);
   const hasWaveform = Boolean(channel || serverPeaks?.length);
 
   const sectionDuration = sectionEnd - sectionStart;
@@ -585,6 +592,7 @@ function TrackColumn({
                       clip={clip}
                       sectionStart={section.startTime}
                       sectionEnd={section.endTime}
+                      sectionStartSample={section.startSample}
                       channels={section.stems[stem]}
                       sectionId={section.id}
                       transport={transport}
