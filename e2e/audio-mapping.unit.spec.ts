@@ -230,7 +230,7 @@ test("irregular or missing downbeats are used as supplied without inventing roun
 
 test("one beat segmentation requires beat markers and keeps an incomplete final beat", () => {
   expect(() => buildSectionSchedule("test", 1_000, 1_000, [], [0], "beat", 4)).toThrow(
-    "Whole-song drum beat analysis must complete before beat sectioning stems.",
+    "Whole-song browser beat analysis must complete before beat sectioning stems.",
   );
   const sections = buildSectionSchedule("test", 1_000, 1_000, [0, 125, 250, 375, 500, 625, 750], [0], "beat", 4);
   expect(sections.map(({ startSample, endSample }) => [startSample, endSample])).toEqual([
