@@ -62,6 +62,7 @@ class AudioEngine {
   private remoteBufferLoads = new Map<string, Promise<AudioBuffer | null>>();
   private remoteBufferKeys = new Set<string>();
   private readonly maxRemoteBuffers = 24;
+  private preserveRemoteBuffers = false;
   private activeRemoteLoads = 0;
   private remoteLoadWaiters: Array<() => void> = [];
   private activeClipIds = new Set<string>();
@@ -162,6 +163,7 @@ class AudioEngine {
   }
 
   clearPreparedBuffers() {
+    this.preserveRemoteBuffers = false;
     this.preparedBuffers.clear();
     this.remoteBufferLoads.clear();
     this.remoteBufferKeys.clear();
@@ -401,6 +403,15 @@ class AudioEngine {
     };
   }
 
+  private trimRemoteBuffers() {
+    while (this.remoteBufferKeys.size > this.maxRemoteBuffers) {
+      const oldest = this.remoteBufferKeys.values().next().value as string | undefined;
+      if (!oldest) break;
+      this.remoteBufferKeys.delete(oldest);
+      this.preparedBuffers.delete(oldest);
+    }
+  }
+
   private async getClipBufferAsync(clip: AudioClip): Promise<AudioBuffer | null> {
     const key = `${clip.sectionId}:${clip.stem}`;
     const cached = this.preparedBuffers.get(key);
@@ -491,12 +502,7 @@ class AudioEngine {
         const assemblyMs = performance.now() - assemblyStartedAt;
       this.preparedBuffers.set(key, combined);
       this.remoteBufferKeys.add(key);
-      while (this.remoteBufferKeys.size > this.maxRemoteBuffers) {
-        const oldest = this.remoteBufferKeys.values().next().value as string | undefined;
-        if (!oldest) break;
-        this.remoteBufferKeys.delete(oldest);
-        this.preparedBuffers.delete(oldest);
-      }
+      if (!this.preserveRemoteBuffers) this.trimRemoteBuffers();
       if (import.meta.env.DEV) {
         this.lastBufferPreparation = {
           sectionId: clip.sectionId,
@@ -970,6 +976,8 @@ class AudioEngine {
     });
 
     if (this.activeClipIds.size === 0) {
+      this.preserveRemoteBuffers = false;
+      this.trimRemoteBuffers();
       this.cancelClock();
       this.mode = null;
       this.globallyPaused = false;
@@ -1409,6 +1417,7 @@ class AudioEngine {
     // A rolling 3-second window let later sections acquire new AudioContext
     // anchors after network/decode completion, causing gaps and section drift.
     for (const clip of clips) this.activeClipIds.add(clip.id);
+    this.preserveRemoteBuffers = true;
     const preloadResults = await Promise.all(clips.map(async (clip) => {
       try {
         const buffer = this.getClipBuffer(clip) ?? await this.getClipBufferAsync(clip);
@@ -1421,6 +1430,8 @@ class AudioEngine {
 
     const failed = preloadResults.filter((result) => !result.buffer);
     if (failed.length) {
+      this.preserveRemoteBuffers = false;
+      this.trimRemoteBuffers();
       console.error("[Audio playback] Arrangement preload failed; refusing partial playback", {
         failedClips: failed.map(({ clip, error }) => ({ clipId: clip.id, stem: clip.stem, error })),
       });
@@ -1596,6 +1607,8 @@ class AudioEngine {
   }
 
   stop() {
+    this.preserveRemoteBuffers = false;
+    this.trimRemoteBuffers();
     this.generation++;
     this.pendingClipRequests.clear();
     this.cancelClock();
