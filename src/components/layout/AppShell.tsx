@@ -289,9 +289,13 @@ export function AppShell() {
         setProcessingProgress(progress);
         setProcessingMessage(`${stage}${event.message ? ` · ${event.message}` : ""}`);
       },
-      onStemCompleted: (stem) => {
+      onStemCompleted: (stem, metadata) => {
         if (activeImport.current !== importId) return;
-        setProcessingMessage(`${stem.toUpperCase()} stem staged; waiting for the whole-song drum grid before arrangement publication.`);
+        const frameRange = metadata?.source_sample_start !== undefined && metadata.source_sample_end !== undefined
+          ? `source frames [${metadata.source_sample_start}, ${metadata.source_sample_end})`
+          : "source-frame metadata unavailable";
+        const frameCount = metadata?.frame_count !== undefined ? `${metadata.frame_count} frames` : "frame count unavailable";
+        setProcessingMessage(`${stem.toUpperCase()} stem staged (${frameCount}; ${frameRange}); waiting for the whole-song drum grid before arrangement publication.`);
       },
       onError: (error) => {
         if (activeImport.current !== importId || controller.signal.aborted) return;
