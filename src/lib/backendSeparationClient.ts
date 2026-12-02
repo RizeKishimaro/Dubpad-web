@@ -374,7 +374,7 @@ export function regroupSectionsFromTimeline(
 export async function changeArrangementSegmentSize(segmentSize: ArrangementSegmentSize, force = false) {
   const project = getProjectState();
   if (!force && project.segmentSize === segmentSize) return;
-  const sections = Object.values(project.completedSections);
+  let sections = Object.values(project.completedSections);
   if (!sections.length || !project.masterTimeline) {
     setSegmentSizePreference(segmentSize);
     return;
