@@ -182,6 +182,11 @@ test("full-stem backend beat-grid slicing uses identical integer frame boundarie
   };
   const sections = buildSectionsFromBeatGrid("job-1", grid, stems, "1bar");
   expect(sections).toHaveLength(4);
+  const eventAtExclusiveEnd = structuredClone(grid);
+  eventAtExclusiveEnd.analysis.beats = [{ samplePosition: 10, timeSeconds: 1 }];
+  expect(() => buildSectionsFromBeatGrid("job-1", eventAtExclusiveEnd, stems, "1bar")).toThrow(
+    "timestamp that does not map to the original frame timeline",
+  );
   expect(buildSectionSchedule("job-1", 10, 10, [], [2, 5, 8])).toHaveLength(2);
   expect(sections.map(({ startSample, endSample }) => [startSample, endSample])).toEqual([[0, 2], [2, 5], [5, 8], [8, 10]]);
   for (const section of sections) {
