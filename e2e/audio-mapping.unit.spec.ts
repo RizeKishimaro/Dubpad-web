@@ -329,3 +329,34 @@ test("successful job recovers segments missed by WebSocket from the durable mani
   await expect(fetchSuccessfulJobAudio(job, fetcher, undefined, "1bar"))
     .rejects.toThrow("covers 4 of 8 source frames");
 });
+
+
+test("master sample ranges reject invalid, fractional, and out-of-source boundaries", async () => {
+  const { assertSourceRange, sampleToTimelineSeconds } = await import("../src/features/audio-engine/sourceMapping");
+  expect(() => assertSourceRange(0, 48_000, 48_000, 96_000)).not.toThrow();
+  expect(() => assertSourceRange(0.5, 48_000, 48_000, 96_000)).toThrow();
+  expect(() => assertSourceRange(48_000, 48_000, 48_000, 96_000)).toThrow();
+  expect(() => assertSourceRange(0, 96_001, 48_000, 96_000)).toThrow();
+  expect(sampleToTimelineSeconds(48_000, 48_000)).toBe(1);
+  expect(() => sampleToTimelineSeconds(-1, 48_000)).toThrow();
+});
+
+test("clip source mapping fails closed when a mapped frame leaves its buffer", () => {
+  expect(mapTimelineToClipSource({
+    timelinePosition: 5,
+    clipStartTime: 0,
+    sourceStartSample: 0,
+    bufferSampleRate: 48_000,
+    bufferLength: 48_000,
+  })).toBeNull();
+  expect(mapTimelineToClipSource({
+    timelinePosition: 1,
+    clipStartTime: 0,
+    sourceStartSample: 12_000,
+    bufferSampleRate: 48_000,
+    bufferLength: 48_000,
+  })).toEqual({
+    sourceOffsetSamples: 48_000,
+    sourceOffsetSeconds: 1,
+  });
+});
