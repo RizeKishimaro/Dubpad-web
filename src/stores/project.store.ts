@@ -3,7 +3,6 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 
 import type { AnalysisResult } from "../features/audio-analysis/analysisClient";
-import type { BeatGrid } from "../features/audio-analysis/beatGrid";
 import type {
   SeparationSection,
   StemName,
@@ -218,24 +217,39 @@ export function setClientAnalysisTimeline(
 ) {
   if (!Number.isSafeInteger(sourceSampleRate) || sourceSampleRate <= 0 ||
     !Number.isSafeInteger(sourceFrameCount) || sourceFrameCount <= 0 ||
-    !Number.isFinite(analysis.duration) || analysis.duration <= 0) {
+    !Number.isFinite(analysis.duration) || analysis.duration <= 0 ||
+    Math.abs(analysis.duration - sourceFrameCount / sourceSampleRate) > 1 / sourceSampleRate) {
     throw new Error("Client beat analysis has invalid source audio metadata.");
   }
-  const toSourceFrame = (seconds: number) => Math.max(
-    0,
-    Math.min(sourceFrameCount, Math.round(seconds * sourceSampleRate)),
-  );
-  const beatSamples = analysis.beats
-    .filter((seconds) => Number.isFinite(seconds) && seconds >= 0 && seconds <= analysis.duration)
-    .map(toSourceFrame);
-  const downbeatSamples = analysis.downbeats
-    .filter((seconds) => Number.isFinite(seconds) && seconds >= 0 && seconds <= analysis.duration)
-    .map(toSourceFrame);
+  const toEventFrames = (events: number[], label: string) => {
+    const frames: number[] = [];
+    let previous = -1;
+    for (const [index, seconds] of events.entries()) {
+      const frame = Math.round(seconds * sourceSampleRate);
+      if (!Number.isFinite(seconds) || seconds < 0 || !Number.isSafeInteger(frame) ||
+        frame < 0 || frame >= sourceFrameCount || frame <= previous) {
+        throw new Error(`Client ${label} event ${index} is outside or out of order on the source-frame timeline.`);
+      }
+      frames.push(frame);
+      previous = frame;
+    }
+    return frames;
+  };
+  const beatSamples = toEventFrames(analysis.beats, "beat");
+  const downbeatSamples = toEventFrames(analysis.downbeats, "downbeat");
+  if (!downbeatSamples.length) throw new Error("Client whole-song downbeat analysis is required.");
+  const toBoundaryFrame = (seconds: number) => {
+    const frame = Math.round(seconds * sourceSampleRate);
+    if (!Number.isFinite(seconds) || seconds < 0 || frame < 0 || frame > sourceFrameCount) {
+      throw new Error("Client bar boundary is outside the original source-frame timeline.");
+    }
+    return frame;
+  };
   const bars = analysis.bars
     .map((bar) => ({
       number: bar.number,
-      startSample: toSourceFrame(bar.start),
-      endSample: toSourceFrame(bar.end),
+      startSample: toBoundaryFrame(bar.start),
+      endSample: toBoundaryFrame(bar.end),
     }))
     .filter((bar) => bar.startSample < bar.endSample);
 
@@ -259,68 +273,6 @@ export function setClientAnalysisTimeline(
       engineVersion: "client",
       modelVersion: null,
       inputStem: "mix",
-    },
-  });
-}
-
-/** Store the backend's authoritative Beat This grid without re-quantizing its source frames. */
-export function setBackendAnalysisTimeline(grid: BeatGrid) {
-  const { sampleRate, frames, durationSeconds } = grid.audio;
-  const { analysis } = grid;
-  if (!Number.isSafeInteger(sampleRate) || sampleRate <= 0 ||
-    !Number.isSafeInteger(frames) || frames <= 0 ||
-    durationSeconds !== frames / sampleRate ||
-    analysis.inputStem !== "drums" || analysis.downbeats.length === 0) {
-    throw new Error("Backend drum analysis does not describe a complete source-frame timeline.");
-  }
-
-  const beatSamples = analysis.beats.map((event) => event.samplePosition);
-  const downbeatSamples = analysis.downbeats.map((event) => event.samplePosition);
-  const bars = analysis.downbeats.map((event, index) => ({
-    number: index + 1,
-    startSample: event.samplePosition,
-    endSample: analysis.downbeats[index + 1]?.samplePosition ?? frames,
-  })).filter((bar) => bar.startSample < bar.endSample);
-  const analysisResult: AnalysisResult = {
-    bpm: analysis.bpm ?? 0,
-    beatConfidence: 0,
-    downbeatConfidence: 0,
-    meter: analysis.beatsPerBar,
-    phase: analysis.downbeats[0].timeSeconds,
-    beats: analysis.beats.map((event) => event.timeSeconds),
-    onsets: [],
-    downbeats: analysis.downbeats.map((event) => event.timeSeconds),
-    bars: bars.map((bar) => ({
-      number: bar.number,
-      start: bar.startSample / sampleRate,
-      end: bar.endSample / sampleRate,
-      beats: analysis.beats
-        .filter((beat) => beat.samplePosition >= bar.startSample && beat.samplePosition < bar.endSample)
-        .map((beat) => beat.timeSeconds),
-    })),
-    duration: durationSeconds,
-  };
-
-  updateState({
-    analysis: analysisResult,
-    masterTimeline: {
-      originSample: 0,
-      sampleRate,
-      bpm: analysis.bpm,
-      meter: analysis.beatsPerBar,
-      beatSamples,
-      downbeatSamples,
-      bars,
-    },
-    beatMarkerGrid: {
-      sampleRate,
-      bpm: analysis.bpm,
-      beatSamples,
-      downbeatSamples,
-      engine: analysis.engine,
-      engineVersion: analysis.engineVersion ?? "unknown",
-      modelVersion: analysis.modelVersion,
-      inputStem: analysis.inputStem,
     },
   });
 }

@@ -15,18 +15,15 @@ import {
   updateTransport,
 } from "../src/stores/transport.store";
 import {
-  buildSectionsFromBeatGrid,
+  buildSectionsFromClientAnalysis,
   buildSectionSchedule,
   decodeStemWav,
-  fetchJobBeatGrid,
-  fetchSuccessfulJobAudio,
-  type BackendJob,
 } from "../src/lib/backendSeparationClient";
-import type { BeatGrid } from "../src/features/audio-analysis/beatGrid";
+import type { AnalysisResult } from "../src/features/audio-analysis/analysisClient";
 import {
   getProjectState,
   resetProject,
-  setBackendAnalysisTimeline,
+  setClientAnalysisTimeline,
 } from "../src/stores/project.store";
 
 test("timeline-to-buffer mapping uses clip source origin and buffer sample rate at 1x", () => {
@@ -161,41 +158,30 @@ test("backend PCM WAV stems preserve source rate, channels, and exact frames", (
   expect(() => decodeStemWav(bytes, { name: "drums", sampleRate: 44_100, channels: 2, frames: 2 })).toThrow();
 });
 
-test("full-stem backend beat-grid slicing uses identical integer frame boundaries", () => {
+test("browser downbeat analysis slices every full-length stem on identical source frames", () => {
   const stemNames = ["drums", "bass", "other", "vocals"] as const;
-  const stems = Object.fromEntries(stemNames.map((name) => [name, [Float32Array.from({ length: 10 }, (_, index) => index)]])) as Record<typeof stemNames[number], Float32Array[]>;
-  const grid: BeatGrid = {
-    schemaVersion: 1,
-    jobId: "job-1",
-    projectId: "project-1",
-    audio: {
-      sampleRate: 10, channels: 1, frames: 10, durationSeconds: 1,
-      samplePositionUnit: "frames",
-      stems: { drums: "/d", bass: "/b", other: "/o", vocals: "/v" },
-    },
-    analysis: {
-      engine: "beat-this-rs", engineVersion: "1", modelVersion: "full", inputStem: "drums",
-      bpm: 120, beatsPerBar: 4, beats: [],
-      downbeats: [2, 5, 8].map((samplePosition) => ({ samplePosition, timeSeconds: samplePosition / 10 })),
-      metadata: null,
-    },
+  const stems = Object.fromEntries(stemNames.map((name) => [
+    name, [Float32Array.from({ length: 10 }, (_, index) => index)],
+  ])) as Record<typeof stemNames[number], Float32Array[]>;
+  const analysis: AnalysisResult = {
+    bpm: 120, beatConfidence: 0.9, downbeatConfidence: 0.9, meter: 4, phase: 0,
+    beats: [0, 0.2, 0.4, 0.6, 0.8], onsets: [], downbeats: [0, 0.4, 0.8],
+    bars: [
+      { number: 1, start: 0, end: 0.4, beats: [0, 0.2] },
+      { number: 2, start: 0.4, end: 0.8, beats: [0.4, 0.6] },
+      { number: 3, start: 0.8, end: 1, beats: [0.8] },
+    ],
+    duration: 1,
   };
-  const sections = buildSectionsFromBeatGrid("job-1", grid, stems, "1bar");
-  expect(sections).toHaveLength(4);
-  const eventAtExclusiveEnd = structuredClone(grid);
-  eventAtExclusiveEnd.analysis.beats = [{ samplePosition: 10, timeSeconds: 1 }];
-  expect(() => buildSectionsFromBeatGrid("job-1", eventAtExclusiveEnd, stems, "1bar")).toThrow(
-    "timestamp that does not map to the original frame timeline",
-  );
-  expect(buildSectionSchedule("job-1", 10, 10, [], [2, 5, 8])).toHaveLength(2);
-  expect(sections.map(({ startSample, endSample }) => [startSample, endSample])).toEqual([[0, 2], [2, 5], [5, 8], [8, 10]]);
-  for (const section of sections) {
-    expect(section.endSample - section.startSample).toBe(section.stems.drums[0].length);
-    for (const stem of stemNames) {
-      expect(section.stems[stem][0].length).toBe(section.endSample - section.startSample);
-      expect([...section.stems[stem][0]]).toEqual([...section.stems.drums[0]]);
-    }
+  const sections = buildSectionsFromClientAnalysis("job-1", analysis, 10, 10, stems, "1bar");
+  expect(sections.map(({ startSample, endSample }) => [startSample, endSample]))
+    .toEqual([[0, 4], [4, 8], [8, 10]]);
+  for (const section of sections) for (const stem of stemNames) {
+    expect(section.stems[stem][0].length).toBe(section.endSample - section.startSample);
+    expect([...section.stems[stem][0]]).toEqual([...section.stems.drums[0]]);
   }
+  expect(() => buildSectionsFromClientAnalysis("job-1", { ...analysis, downbeats: [0, 1] }, 10, 10, stems, "1bar"))
+    .toThrow("not a strictly increasing source-frame timestamp");
 });
 
 test("segment sizes group the same integer downbeat intervals and preserve a partial final bar", () => {
@@ -244,7 +230,7 @@ test("irregular or missing downbeats are used as supplied without inventing roun
 
 test("one beat segmentation requires beat markers and keeps an incomplete final beat", () => {
   expect(() => buildSectionSchedule("test", 1_000, 1_000, [], [0], "beat", 4)).toThrow(
-    "Whole-song drum beat analysis must complete before beat sectioning stems.",
+    "Whole-song browser beat analysis must complete before beat sectioning stems.",
   );
   const sections = buildSectionSchedule("test", 1_000, 1_000, [0, 125, 250, 375, 500, 625, 750], [0], "beat", 4);
   expect(sections.map(({ startSample, endSample }) => [startSample, endSample])).toEqual([
@@ -252,136 +238,29 @@ test("one beat segmentation requires beat markers and keeps an incomplete final 
   ]);
 });
 
-test("backend master timeline retains exact integer detector sample positions", () => {
-  const grid: BeatGrid = {
-    schemaVersion: 1,
-    jobId: "job-frames",
-    projectId: "project-frames",
-    audio: {
-      sampleRate: 48_000,
-      channels: 2,
-      frames: 480_000,
-      durationSeconds: 10,
-      samplePositionUnit: "frames",
-      stems: { drums: "/drums", bass: "/bass", other: "/other", vocals: "/vocals" },
-    },
-    analysis: {
-      engine: "beat-this-rs",
-      engineVersion: "1.1.0",
-      modelVersion: "test",
-      inputStem: "drums",
-      bpm: 120,
-      beatsPerBar: 4,
-      beats: [
-        { timeSeconds: 0.123, samplePosition: 5_904 },
-        { timeSeconds: 0.623, samplePosition: 29_904 },
-      ],
-      downbeats: [
-        { timeSeconds: 0.123, samplePosition: 5_904 },
-        { timeSeconds: 2.123, samplePosition: 101_904 },
-      ],
-      metadata: null,
-    },
+test("browser analysis is the master timeline authority and maps timestamps to source frames", () => {
+  const analysis: AnalysisResult = {
+    bpm: 120, beatConfidence: 0.9, downbeatConfidence: 0.8, meter: 4, phase: 0.123,
+    beats: [0.123, 0.623], onsets: [], downbeats: [0.123, 2.123],
+    bars: [
+      { number: 1, start: 0.123, end: 2.123, beats: [0.123, 0.623] },
+      { number: 2, start: 2.123, end: 10, beats: [] },
+    ],
+    duration: 10,
   };
   resetProject();
-  setBackendAnalysisTimeline(grid);
+  setClientAnalysisTimeline(analysis, 48_000, 480_000);
   const timeline = getProjectState().masterTimeline;
   expect(timeline?.beatSamples).toEqual([5_904, 29_904]);
   expect(timeline?.downbeatSamples).toEqual([5_904, 101_904]);
   expect(timeline?.bars.map(({ startSample, endSample }) => [startSample, endSample]))
     .toEqual([[5_904, 101_904], [101_904, 480_000]]);
-  expect(getProjectState().beatMarkerGrid?.engine).toBe("beat-this-rs");
-  expect(getProjectState().beatMarkerGrid?.inputStem).toBe("drums");
+  expect(getProjectState().beatMarkerGrid?.engine).toBe("@audio/beat + @audio/mir-downbeat");
+  expect(getProjectState().beatMarkerGrid?.inputStem).toBe("mix");
+  expect(() => setClientAnalysisTimeline({ ...analysis, downbeats: [0, 10] }, 48_000, 480_000))
+    .toThrow("outside or out of order on the source-frame timeline");
   resetProject();
 });
-
-test("successful jobs use the backend whole-song drum grid as the authoritative timeline", async () => {
-  const projectId = "project-1";
-  const jobId = "job-1";
-  const stemNames = ["drums", "bass", "other", "vocals"] as const;
-  const stemUrls = Object.fromEntries(stemNames.map((stem) => [
-    stem,
-    `/api/v1/projects/${projectId}/stems/${stem}`,
-  ])) as Record<typeof stemNames[number], string>;
-  const grid: BeatGrid = {
-    schemaVersion: 1,
-    jobId,
-    projectId,
-    audio: {
-      sampleRate: 48_000,
-      channels: 1,
-      frames: 8,
-      durationSeconds: 8 / 48_000,
-      samplePositionUnit: "frames",
-      stems: stemUrls,
-    },
-    analysis: {
-      engine: "beat-this-rs",
-      engineVersion: "1.1.0",
-      modelVersion: null,
-      inputStem: "drums",
-      bpm: 120,
-      beatsPerBar: 4,
-      beats: [{ timeSeconds: 0, samplePosition: 0 }],
-      downbeats: [
-        { timeSeconds: 0, samplePosition: 0 },
-        { timeSeconds: 4 / 48_000, samplePosition: 4 },
-      ],
-      metadata: null,
-    },
-  };
-  const job: BackendJob = {
-    id: jobId,
-    project_id: projectId,
-    status: "SUCCEEDED",
-    progress: 100,
-    error_message: null,
-    result_metadata: {
-      projectId,
-      analysisUrl: `/api/v1/jobs/${jobId}/analysis`,
-      stems: Object.fromEntries(stemNames.map((stem) => [stem, {
-        url: stemUrls[stem],
-        sampleRate: 48_000,
-        channels: 1,
-        frames: 8,
-        sourceSampleStart: 0,
-        sourceSampleEnd: 8,
-        durationSeconds: 8 / 48_000,
-      }])),
-    },
-  };
-  const requests: string[] = [];
-  const fetcher: typeof fetch = async (input) => {
-    const path = new URL(String(input)).pathname;
-    requests.push(path);
-    if (path === `/api/v1/jobs/${jobId}/analysis`) return Response.json(grid);
-    return new Response("Not found", { status: 404 });
-  };
-
-  expect(await fetchJobBeatGrid(job, fetcher)).toEqual(grid);
-  expect(requests).toEqual([`/api/v1/jobs/${jobId}/analysis`]);
-
-  const incompleteManifest = structuredClone(job);
-  incompleteManifest.result_metadata.stems!.drums!.sourceSampleEnd = 7;
-  await expect(fetchSuccessfulJobAudio(incompleteManifest, fetcher)).rejects.toThrow(
-    "missing valid full-length drums stem metadata",
-  );
-
-  const mixAnalysis = structuredClone(grid);
-  mixAnalysis.analysis.inputStem = "mix" as "drums";
-  const invalidFetcher: typeof fetch = async () => Response.json(mixAnalysis);
-  await expect(fetchJobBeatGrid(job, invalidFetcher)).rejects.toThrow(
-    "DubPad requires whole-song drum analysis",
-  );
-
-  const shiftedEvent = structuredClone(grid);
-  shiftedEvent.analysis.downbeats[1].samplePosition = 5;
-  const shiftedFetcher: typeof fetch = async () => Response.json(shiftedEvent);
-  await expect(fetchJobBeatGrid(job, shiftedFetcher)).rejects.toThrow(
-    "strictly increasing source-frame timestamp",
-  );
-});
-
 
 test("master sample ranges reject invalid, fractional, and out-of-source boundaries", async () => {
   const { assertSourceRange, sampleToTimelineSeconds } = await import("../src/features/audio-engine/sourceMapping");
@@ -410,10 +289,10 @@ test("clip source mapping fails closed when a mapped frame leaves its buffer", (
   })).toBeNull();
 });
 
-test("section schedule requires whole-song drum downbeat detection", async () => {
+test("section schedule requires browser whole-song downbeat detection", async () => {
   const { buildSectionSchedule } = await import("../src/lib/backendSeparationClient");
   expect(() => buildSectionSchedule("test-job", 48_000, 192_000, [0, 48_000, 96_000], [], "1bar", 4)).toThrow(
-    "Whole-song drum downbeat analysis must complete before sectioning stems.",
+    "Whole-song browser downbeat analysis must complete before sectioning stems.",
   );
   const sections = buildSectionSchedule("test-job", 48_000, 192_000, [0, 48_000, 96_000], [0, 96_000], "1bar", 4);
   expect(sections[0].startSample).toBe(0);

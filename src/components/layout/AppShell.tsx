@@ -8,10 +8,11 @@ import {
 } from "../../stores/clip.store";
 
 import { AudioImportScreen } from "../../features/audio-import/components/AudioImportScreen";
+import { analyzeAudio, type AnalysisResult } from "../../features/audio-analysis/analysisClient";
 import { audioEngine } from "../../features/audio-engine/AudioEngine";
 import { getAudioContext } from "../../features/audio-engine/AudioContextManager";
 import { API_BASE_URL } from "../../lib/api";
-import { restoreLastServerProject, startBackendSeparationFromFile } from "../../lib/backendSeparationClient";
+import { restoreLastServerProject, segmentLoadedStemsAtDownbeats, startBackendSeparationFromFile } from "../../lib/backendSeparationClient";
 import { getTransportSnapshot } from "../../stores/transport.store";
 import type { SeparatedSection } from "../../features/stem-separation/separationScheduler";
 import {
@@ -21,6 +22,7 @@ import {
   setServerSaveStatus,
   setProjectError,
   getProjectState,
+  setClientAnalysisTimeline,
   useProjectStoreSelector,
 } from "../../stores/project.store";
 
@@ -80,6 +82,7 @@ export function AppShell() {
   }));
 
   const cancelCurrentJob = useRef<(() => void) | null>(null);
+  const cancelCurrentAnalysis = useRef<(() => void) | null>(null);
   const activeImport = useRef(0);
   const [processingMessage, setProcessingMessage] = useState("");
   const [processingProgress, setProcessingProgress] = useState<number | null>(null);
@@ -87,6 +90,7 @@ export function AppShell() {
   useEffect(() => () => {
     activeImport.current++;
     cancelCurrentJob.current?.();
+    cancelCurrentAnalysis.current?.();
     audioEngine.stop();
   }, []);
 
@@ -266,7 +270,9 @@ export function AppShell() {
   async function handleAudioLoaded(file: File) {
     const importId = ++activeImport.current;
     cancelCurrentJob.current?.();
+    cancelCurrentAnalysis.current?.();
     cancelCurrentJob.current = null;
+    cancelCurrentAnalysis.current = null;
     audioEngine.stop();
     audioEngine.clearPreparedBuffers();
     resetClips();
@@ -279,38 +285,87 @@ export function AppShell() {
     void (async () => {
       const audio = await getAudioContext().decodeAudioData(await file.arrayBuffer());
       if (activeImport.current !== importId || controller.signal.aborted) return;
+
+      let browserAnalysis: AnalysisResult | null = null;
+      let stemsReady = false;
+      let finalized = false;
+      const finalizeArrangement = () => {
+        if (finalized || !browserAnalysis || !stemsReady ||
+          activeImport.current !== importId || controller.signal.aborted) return;
+        try {
+          setClientAnalysisTimeline(browserAnalysis, audio.sampleRate, audio.length);
+          const sections = segmentLoadedStemsAtDownbeats(browserAnalysis, audio.sampleRate, audio.length);
+          finalized = true;
+          cancelCurrentAnalysis.current = null;
+          cancelCurrentJob.current = null;
+          setProcessingProgress(100);
+          setProcessingMessage(`Browser beat analysis complete · ${sections.length} synchronized sections created from shared source-frame boundaries.`);
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          setProcessingProgress(null);
+          setProcessingMessage(message);
+          setProjectError(message);
+          controller.abort();
+        }
+      };
+
+      setProcessingMessage("Analyzing original audio in browser worker…");
+      cancelCurrentAnalysis.current = analyzeAudio(audio, audio.sampleRate, 4, {
+        onStatus: (stage, message) => {
+          if (activeImport.current !== importId || controller.signal.aborted) return;
+          setProcessingMessage(`Browser analysis · ${stage}: ${message}`);
+        },
+        onComplete: (result) => {
+          if (activeImport.current !== importId || controller.signal.aborted) return;
+          browserAnalysis = result;
+          finalizeArrangement();
+        },
+        onError: (message) => {
+          if (activeImport.current !== importId || controller.signal.aborted) return;
+          cancelCurrentAnalysis.current = null;
+          setProcessingProgress(null);
+          setProcessingMessage(`Browser beat analysis failed: ${message}`);
+          setProjectError(message);
+          controller.abort();
+          cancelCurrentJob.current?.();
+        },
+      });
+
       return startBackendSeparationFromFile(file, audio, {
-      onProgress: (event) => {
-        if (activeImport.current !== importId) return;
-        const stage = event.stage ?? event.event ?? event.status ?? "Processing";
-        const progress = typeof event.progress === "number" && Number.isFinite(event.progress)
-          ? Math.max(0, Math.min(100, event.progress))
-          : null;
-        setProcessingProgress(progress);
-        setProcessingMessage(`${stage}${event.message ? ` · ${event.message}` : ""}`);
-      },
-      onStemCompleted: (stem, metadata) => {
-        if (activeImport.current !== importId) return;
-        const sourceStart = metadata?.source_sample_start;
-        const sourceEnd = metadata?.source_sample_end;
-        const frameRange = sourceStart !== undefined && sourceEnd !== undefined
-          ? `source frames [${sourceStart}, ${sourceEnd})`
-          : "source-frame metadata unavailable";
-        const frameCount = metadata?.frame_count !== undefined ? `${metadata.frame_count} frames` : "frame count unavailable";
-        setProcessingMessage(`${stem.toUpperCase()} stem staged (${frameCount}; ${frameRange}); waiting for the whole-song drum grid before arrangement publication.`);
-      },
-      onError: (error) => {
-        if (activeImport.current !== importId || controller.signal.aborted) return;
-        setProcessingMessage(error.message);
-        setProcessingProgress(null);
-        setProjectError(error.message);
-      },
-      onComplete: () => {
-        if (activeImport.current !== importId) return;
-        cancelCurrentJob.current = null;
-        setProcessingProgress(100);
-        setProcessingMessage("All stems and the backend's whole-song drum analysis are ready. The synchronized arrangement is ready.");
-      },
+        onProgress: (event) => {
+          if (activeImport.current !== importId) return;
+          const stage = event.stage ?? event.event ?? event.status ?? "Processing";
+          const progress = typeof event.progress === "number" && Number.isFinite(event.progress)
+            ? Math.max(0, Math.min(95, event.progress))
+            : null;
+          setProcessingProgress(progress);
+          setProcessingMessage(`Backend separation · ${stage}${event.message ? ` · ${event.message}` : ""}`);
+        },
+        onStemCompleted: (stem, metadata) => {
+          if (activeImport.current !== importId) return;
+          const sourceStart = metadata?.source_sample_start;
+          const sourceEnd = metadata?.source_sample_end;
+          const frameRange = sourceStart !== undefined && sourceEnd !== undefined
+            ? `source frames [${sourceStart}, ${sourceEnd})`
+            : "source-frame metadata unavailable";
+          const frameCount = metadata?.frame_count !== undefined ? `${metadata.frame_count} frames` : "frame count unavailable";
+          setProcessingMessage(`${stem.toUpperCase()} stem ready (${frameCount}; ${frameRange}); browser analysis is running independently.`);
+        },
+        onError: (error) => {
+          if (activeImport.current !== importId || controller.signal.aborted) return;
+          cancelCurrentAnalysis.current?.();
+          cancelCurrentAnalysis.current = null;
+          setProcessingMessage(error.message);
+          setProcessingProgress(null);
+          setProjectError(error.message);
+        },
+        onComplete: () => {
+          if (activeImport.current !== importId || controller.signal.aborted) return;
+          stemsReady = true;
+          setProcessingProgress((value) => Math.max(value ?? 0, 85));
+          setProcessingMessage("Full-length stems loaded · waiting for browser beat/downbeat analysis.");
+          finalizeArrangement();
+        },
       }, controller.signal);
     })().then((handle) => {
       if (!handle) return;
