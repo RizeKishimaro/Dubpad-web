@@ -18,11 +18,10 @@ import {
   buildSectionsFromBeatGrid,
   buildSectionSchedule,
   decodeStemWav,
-  fetchSuccessfulJobAudio,
-  type BackendSegmentManifestEntry,
+  fetchJobBeatGrid,
   type BackendJob,
-  type BeatGrid,
 } from "../src/lib/backendSeparationClient";
+import type { BeatGrid } from "../src/features/audio-analysis/beatGrid";
 
 test("timeline-to-buffer mapping uses clip source origin and buffer sample rate at 1x", () => {
   const mapping = mapTimelineToClipSource({
@@ -242,95 +241,83 @@ test("one beat segmentation requires beat markers and keeps an incomplete final 
   ]);
 });
 
-test("successful job recovers segments missed by WebSocket from the durable manifest", async () => {
+test("successful jobs use the backend whole-song drum grid as the authoritative timeline", async () => {
   const projectId = "project-1";
   const jobId = "job-1";
   const stemNames = ["drums", "bass", "other", "vocals"] as const;
-  const stemUrls = Object.fromEntries(stemNames.map((stem) => [stem, `/api/v1/projects/${projectId}/stems/${stem}`])) as Record<typeof stemNames[number], string>;
+  const stemUrls = Object.fromEntries(stemNames.map((stem) => [
+    stem,
+    `/api/v1/projects/${projectId}/stems/${stem}`,
+  ])) as Record<typeof stemNames[number], string>;
   const grid: BeatGrid = {
-    schemaVersion: 1, jobId, projectId,
-    audio: { sampleRate: 48_000, channels: 1, frames: 8, durationSeconds: 8 / 48_000, samplePositionUnit: "frames", stems: stemUrls },
+    schemaVersion: 1,
+    jobId,
+    projectId,
+    audio: {
+      sampleRate: 48_000,
+      channels: 1,
+      frames: 8,
+      durationSeconds: 8 / 48_000,
+      samplePositionUnit: "frames",
+      stems: stemUrls,
+    },
     analysis: {
-      engine: "beat-this-rs", engineVersion: "1", modelVersion: null, inputStem: "drums", bpm: 120, beatsPerBar: 4,
+      engine: "beat-this-rs",
+      engineVersion: "1.1.0",
+      modelVersion: null,
+      inputStem: "drums",
+      bpm: 120,
+      beatsPerBar: 4,
       beats: [{ timeSeconds: 0, samplePosition: 0 }],
-      downbeats: [{ timeSeconds: 0, samplePosition: 0 }, { timeSeconds: 4 / 48_000, samplePosition: 4 }], metadata: null,
+      downbeats: [
+        { timeSeconds: 0, samplePosition: 0 },
+        { timeSeconds: 4 / 48_000, samplePosition: 4 },
+      ],
+      metadata: null,
     },
   };
   const job: BackendJob = {
-    id: jobId, project_id: projectId, status: "SUCCEEDED", progress: 100, error_message: null,
+    id: jobId,
+    project_id: projectId,
+    status: "SUCCEEDED",
+    progress: 100,
+    error_message: null,
     result_metadata: {
       projectId,
       analysisUrl: `/api/v1/jobs/${jobId}/analysis`,
-      segmentsManifestUrl: `/api/v1/projects/${projectId}/segments`,
-      stems: Object.fromEntries(stemNames.map((stem) => [stem, { url: stemUrls[stem], sampleRate: 48_000, channels: 1, frames: 8 }])),
+      stems: Object.fromEntries(stemNames.map((stem) => [stem, {
+        url: stemUrls[stem],
+        sampleRate: 48_000,
+        channels: 1,
+        frames: 8,
+        durationSeconds: 8 / 48_000,
+      }])),
     },
   };
-  const wav = new ArrayBuffer(44 + 8 * 2);
-  const view = new DataView(wav);
-  const put = (offset: number, text: string) => [...text].forEach((char, index) => view.setUint8(offset + index, char.charCodeAt(0)));
-  put(0, "RIFF"); view.setUint32(4, wav.byteLength - 8, true); put(8, "WAVE");
-  put(12, "fmt "); view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
-  view.setUint32(24, 48_000, true); view.setUint32(28, 96_000, true); view.setUint16(32, 2, true); view.setUint16(34, 16, true);
-  put(36, "data"); view.setUint32(40, 16, true);
-  for (let index = 0; index < 8; index++) view.setInt16(44 + index * 2, index * 100, true);
-  const project = {
-    project: { id: projectId },
-    stems: stemNames.map((name) => ({ name, audioUrl: stemUrls[name], sampleRate: 48_000, channels: 1, frames: 8, durationSeconds: 8 / 48_000, fileSizeBytes: wav.byteLength })),
-  };
-  let manifest: BackendSegmentManifestEntry[] = [0, 1].map((index) => ({
-    segmentId: `segment-${index}`,
-    projectId,
-    jobId,
-    segmentIndex: index,
-    barNumber: index + 1,
-    startSample: index * 4,
-    endSample: (index + 1) * 4,
-    startTime: index * 4 / 48_000,
-    endTime: (index + 1) * 4 / 48_000,
-    durationSeconds: 4 / 48_000,
-    sampleRate: 48_000,
-    channels: 1,
-    frameCount: 4,
-    audioFormat: "wav",
-    status: "READY",
-    stems: Object.fromEntries(stemNames.map((stem) => [stem, {
-      url: `/api/v1/projects/${projectId}/segments/segment-${index}/${stem}`,
-      sampleRate: 48_000,
-      channels: 1,
-      frameCount: 4,
-      audioFormat: "wav",
-    }])),
-  }));
   const requests: string[] = [];
   const fetcher: typeof fetch = async (input) => {
     const path = new URL(String(input)).pathname;
     requests.push(path);
-    if (path === `/api/v1/projects/${projectId}`) return Response.json(project);
     if (path === `/api/v1/jobs/${jobId}/analysis`) return Response.json(grid);
-    if (path === `/api/v1/projects/${projectId}/segments`) return Response.json(manifest);
-    if (Object.values(stemUrls).includes(path)) return new Response(wav.slice(0), { headers: { "Content-Type": "audio/wav" } });
     return new Response("Not found", { status: 404 });
   };
 
-  const loaded = await fetchSuccessfulJobAudio(job, fetcher, undefined, "1bar");
-  expect(loaded.grid).toEqual(grid);
-  expect(loaded.sections.map(({ startSample, endSample }) => [startSample, endSample])).toEqual([[0, 8]]);
-  expect(loaded.sections[0].serverStems?.drums?.parts.map(({ startSample, endSample }) => [startSample, endSample]))
-    .toEqual([[0, 4], [4, 8]]);
-  expect(loaded.sections[0].serverStems?.vocals?.frames).toBe(8);
-  expect(requests).toContain(`/api/v1/jobs/${jobId}/analysis`);
-  expect(requests).toContain(`/api/v1/projects/${projectId}/segments`);
-  expect(requests.sort()).toEqual([
-    `/api/v1/jobs/${jobId}/analysis`,
-    `/api/v1/projects/${projectId}`,
-    `/api/v1/projects/${projectId}/segments`,
-  ].sort());
+  expect(await fetchJobBeatGrid(job, fetcher)).toEqual(grid);
+  expect(requests).toEqual([`/api/v1/jobs/${jobId}/analysis`]);
 
-  // A successful-job recovery must reject a partial manifest instead of
-  // silently presenting a shorter arrangement as the complete song.
-  manifest = manifest.slice(0, 1);
-  await expect(fetchSuccessfulJobAudio(job, fetcher, undefined, "1bar"))
-    .rejects.toThrow("covers 4 of 8 source frames");
+  const mixAnalysis = structuredClone(grid);
+  mixAnalysis.analysis.inputStem = "mix" as "drums";
+  const invalidFetcher: typeof fetch = async () => Response.json(mixAnalysis);
+  await expect(fetchJobBeatGrid(job, invalidFetcher)).rejects.toThrow(
+    "DubPad requires whole-song drum analysis",
+  );
+
+  const shiftedEvent = structuredClone(grid);
+  shiftedEvent.analysis.downbeats[1].samplePosition = 5;
+  const shiftedFetcher: typeof fetch = async () => Response.json(shiftedEvent);
+  await expect(fetchJobBeatGrid(job, shiftedFetcher)).rejects.toThrow(
+    "strictly increasing source-frame timestamp",
+  );
 });
 
 
