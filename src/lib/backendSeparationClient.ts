@@ -358,11 +358,17 @@ export function regroupSectionsFromTimeline(
   }
   const schedule = buildSectionSchedule("local", sampleRate, frames, beatSamples, downbeatSamples, segmentSize, beatsPerBar);
   if (ordered.some((section) => section.usesMasterStemBuffer)) {
+    const master = ordered[0];
     return schedule.map((section) => ({
       ...section,
       sampleRate,
       usesMasterStemBuffer: true,
-      stems: Object.fromEntries(STEM_NAMES.map((stem) => [stem, []])) as Record<StemName, Float32Array[]>,
+      // UI waveform rendering uses these zero-copy views; playback still reads
+      // the canonical AudioBuffers and never creates section-local audio.
+      stems: Object.fromEntries(STEM_NAMES.map((stem) => [
+        stem,
+        master.stems[stem].map((channel) => channel.subarray(section.startSample, section.endSample)),
+      ])) as Record<StemName, Float32Array[]>,
     }));
   }
   const targets = schedule.map((section) => ({ ...section, sampleRate, stems: {} as SeparatedSection["stems"] }));
@@ -550,7 +556,11 @@ export async function segmentLoadedStemsAtDownbeats(
       kind: hasOpeningPickup && index === 0 ? "pickup" : "bars",
       // Timeline descriptors only: audio remains in the canonical master buffers.
       usesMasterStemBuffer: true,
-      stems: Object.fromEntries(STEM_NAMES.map((stem) => [stem, []])) as Record<StemName, Float32Array[]>,
+      // Subarray views retain source-frame coordinates without copying PCM.
+      stems: Object.fromEntries(STEM_NAMES.map((stem) => [
+        stem,
+        full.stems[stem].map((channel) => channel.subarray(startSample, endSample)),
+      ])) as Record<StemName, Float32Array[]>,
     });
   }
   if (!sections.length || sections[0].startSample !== 0 || sections.at(-1)?.endSample !== frameCount ||
