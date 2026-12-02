@@ -35,6 +35,13 @@ type WorkerResponse =
     message: string;
   };
 
+type AnalyzeRequest = {
+  type: "analyze";
+  jobId: string;
+  sampleRate: number;
+  meter: number;
+} & ({ samples: Float32Array; channels?: never } | { channels: Float32Array[]; samples?: never });
+
 type AnalysisCallbacks = {
   onStatus?: (stage: string, message: string) => void;
   onComplete: (result: AnalysisResult) => void;
@@ -42,7 +49,7 @@ type AnalysisCallbacks = {
 };
 
 export function analyzeAudio(
-  samples: Float32Array,
+  audio: Float32Array | AudioBuffer,
   sampleRate: number,
   meter: number,
   callbacks: AnalysisCallbacks,
@@ -94,19 +101,18 @@ export function analyzeAudio(
     worker.terminate();
   };
 
-  // Copy the samples so transferring them won't detach the original buffer.
-  const samplesCopy = samples.slice();
-
-  worker.postMessage(
-    {
-      type: "analyze",
-      jobId,
-      samples: samplesCopy,
-      sampleRate,
-      meter,
-    },
-    [samplesCopy.buffer],
-  );
+  // Copy PCM for transfer so the worker can analyze it without blocking the UI
+  // thread or detaching audio owned by the playback engine.
+  if (audio instanceof Float32Array) {
+    const samples = audio.slice();
+    const request: AnalyzeRequest = { type: "analyze", jobId, samples, sampleRate, meter };
+    worker.postMessage(request, [samples.buffer]);
+  } else {
+    const channels = Array.from({ length: audio.numberOfChannels }, (_, index) =>
+      audio.getChannelData(index).slice());
+    const request: AnalyzeRequest = { type: "analyze", jobId, channels, sampleRate: audio.sampleRate, meter };
+    worker.postMessage(request, channels.map((channel) => channel.buffer));
+  }
 
   // Calling this terminates the analysis job.
   return () => worker.terminate();

@@ -168,6 +168,8 @@ function ClipControls({
             : "Play clip"
         }
         aria-pressed={isInPlaybackSession}
+        onPointerEnter={() => { void audioEngine.prepareClip(clip.id).catch(() => undefined); }}
+        onFocus={() => { void audioEngine.prepareClip(clip.id).catch(() => undefined); }}
         onClick={handlePlay}
       >
         {isPlaying
@@ -228,6 +230,7 @@ function ClipControls({
  */
 function ClipPlayhead({ clip, transport }: { clip: AudioClip; transport: TransportState }) {
   const element = useRef<HTMLDivElement>(null);
+  const clipWidth = useRef(0);
   const isInPlaybackSession = transport.playingClipIds.includes(clip.id);
   const clipDuration = clip.endTime - clip.startTime;
   const visible = isInPlaybackSession &&
@@ -248,11 +251,20 @@ function ClipPlayhead({ clip, transport }: { clip: AudioClip; transport: Transpo
         ? (elapsed % clipDuration) / clipDuration
         : Math.min(1, elapsed / clipDuration);
       playhead.style.opacity = "1";
-      const width = playhead.parentElement?.clientWidth ?? 0;
-      playhead.style.transform = `translate3d(${progress * width}px, 0, 0)`;
+      playhead.style.transform = `translate3d(${progress * clipWidth.current}px, 0, 0)`;
     };
+    const parent = element.current?.parentElement;
+    const measureWidth = () => { clipWidth.current = parent?.clientWidth ?? 0; };
+    measureWidth();
+    const resizeObserver = typeof ResizeObserver === "undefined"
+      ? null
+      : new ResizeObserver(measureWidth);
+    if (parent) resizeObserver?.observe(parent);
     const unregister = registerTransportFrameRenderer(renderPosition);
-    return () => { unregister(); };
+    return () => {
+      unregister();
+      resizeObserver?.disconnect();
+    };
   }, [clip.startTime, clipDuration, clip.loopEnabled, visible]);
 
   return visible
