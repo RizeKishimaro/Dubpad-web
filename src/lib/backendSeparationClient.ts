@@ -323,6 +323,9 @@ export function buildSectionsFromBeatGrid(
     !Number.isSafeInteger(channels) || channels < 1 || durationSeconds !== frames / sampleRate) {
     throw new Error("Beat grid has invalid source audio metadata.");
   }
+  if (!grid.analysis.downbeats.length) {
+    throw new Error("Whole-song drum downbeat analysis is incomplete; arrangement clips cannot be published.");
+  }
   for (const name of STEM_NAMES) {
     if (stems[name].length !== channels || stems[name].some((channel) => channel.length !== frames)) {
       throw new Error(`${name} stem does not match the shared source sample timeline.`);
