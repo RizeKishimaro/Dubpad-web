@@ -518,7 +518,21 @@ export async function fetchSuccessfulJobAudio(
       (typeof stem.fileSizeBytes === "number" && stem.fileSizeBytes > 0 && bytes.byteLength !== stem.fileSizeBytes)) {
       throw new Error(`${stem.name} download is empty or does not match its declared file size.`);
     }
-    stems[stem.name] = decodeStemWav(bytes, stem);
+    const decodedStem = decodeStemWav(bytes, stem);
+    stems[stem.name] = decodedStem;
+    console.info("[DubPad timing] Individual backend stem validated", {
+      jobId: job.id,
+      stem: stem.name,
+      manifestSampleRate: stem.sampleRate,
+      manifestChannels: stem.channels,
+      manifestFrames: stem.frames,
+      manifestDurationSeconds: stem.durationSeconds,
+      downloadedBytes: bytes.byteLength,
+      decodedChannels: decodedStem.length,
+      decodedChannelFrames: decodedStem.map((channel) => channel.length),
+      decodedDurationSeconds: decodedStem[0]?.length / stem.sampleRate,
+      channelFrameCountsMatch: decodedStem.every((channel) => channel.length === stem.frames),
+    });
   }
   const section: SeparatedSection = {
     id: `full-${job.id}`,
