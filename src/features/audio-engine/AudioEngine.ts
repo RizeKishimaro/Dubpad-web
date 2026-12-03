@@ -156,6 +156,12 @@ class AudioEngine {
           sampleRate: buffer.sampleRate,
           duration: buffer.duration,
           frames: buffer.length,
+          channels: buffer.numberOfChannels,
+          sourceSampleRate: section.sampleRate,
+          sourceFrameCount: section.endSample - section.startSample,
+          expectedDurationSeconds: (section.endSample - section.startSample) / section.sampleRate,
+          durationDifferenceMs: (buffer.duration - (section.endSample - section.startSample) / section.sampleRate) * 1000,
+          channelFrames: channels.map((channel) => channel.length),
           preparationMs: performance.now() - startedAt,
         });
       }
@@ -930,6 +936,35 @@ class AudioEngine {
       generation,
       clipGeneration,
     });
+    if (import.meta.env.DEV) {
+      const activeStemSchedules = [...this.sourceSchedules].map(([activeClipId, schedule]) => {
+        const activeClip = getClipState().clips[activeClipId];
+        const activeBuffer = activeClip ? this.getClipBuffer(activeClip) : null;
+        return {
+          clipId: activeClipId,
+          stem: activeClip?.stem,
+          sectionId: activeClip?.sectionId,
+          sampleRate: activeBuffer?.sampleRate ?? null,
+          bufferFrames: activeBuffer?.length ?? null,
+          scheduledContextTime: schedule.scheduledTime,
+          sourceOffsetSeconds: schedule.sourceOffset,
+          timelinePositionAtStart: schedule.timelinePositionAtStart,
+          playbackRate: schedule.playbackRate,
+          generation: schedule.generation,
+        };
+      });
+      console.debug("[DubPad timing] Concurrent stem playback cohort", {
+        audioContextSampleRate: getAudioContext().sampleRate,
+        transportSampleRate: this.groupClock?.sampleRate ?? this.getTimelineSampleRate(),
+        audioContextCurrentTime: getAudioContext().currentTime,
+        activeStemCount: activeStemSchedules.length,
+        activeStemSchedules,
+        scheduledContextTimeSpreadMs: activeStemSchedules.length > 1
+          ? (Math.max(...activeStemSchedules.map((item) => item.scheduledContextTime)) -
+            Math.min(...activeStemSchedules.map((item) => item.scheduledContextTime))) * 1000
+          : 0,
+      });
+    }
     this.syncTransport();
 
     source.onended = () => {

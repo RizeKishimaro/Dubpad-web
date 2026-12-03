@@ -390,6 +390,31 @@ export function segmentLoadedStemsAtDownbeats(
   const sections = buildSectionsFromClientAnalysis(
     fullSong.id, analysis, sampleRate, frameCount, fullSong.stems, getProjectState().segmentSize,
   );
+  console.groupCollapsed("[DubPad timing] Generated section frame schedule", {
+    sectionCount: sections.length,
+    sampleRate,
+    sourceFrames: frameCount,
+    sourceDurationSeconds: frameCount / sampleRate,
+  });
+  for (const section of sections) {
+    console.debug("[DubPad timing] Section boundaries", {
+      sectionId: section.id,
+      index: section.index,
+      startSample: section.startSample,
+      endSample: section.endSample,
+      frameCount: section.endSample - section.startSample,
+      sampleRate: section.sampleRate,
+      startTimeSeconds: section.startTime,
+      endTimeSeconds: section.endTime,
+      durationSeconds: section.duration,
+      stems: Object.fromEntries(STEM_NAMES.map((name) => [name, {
+        channels: section.stems[name].length,
+        channelFrames: section.stems[name].map((channel) => channel.length),
+        expectedFrames: section.endSample - section.startSample,
+      }])),
+    });
+  }
+  console.groupEnd();
   audioEngine.stop();
   audioEngine.clearPreparedBuffers();
   resetClips();
@@ -518,7 +543,21 @@ export async function fetchSuccessfulJobAudio(
       (typeof stem.fileSizeBytes === "number" && stem.fileSizeBytes > 0 && bytes.byteLength !== stem.fileSizeBytes)) {
       throw new Error(`${stem.name} download is empty or does not match its declared file size.`);
     }
-    stems[stem.name] = decodeStemWav(bytes, stem);
+    const decodedStem = decodeStemWav(bytes, stem);
+    stems[stem.name] = decodedStem;
+    console.info("[DubPad timing] Individual backend stem validated", {
+      jobId: job.id,
+      stem: stem.name,
+      manifestSampleRate: stem.sampleRate,
+      manifestChannels: stem.channels,
+      manifestFrames: stem.frames,
+      manifestDurationSeconds: stem.durationSeconds,
+      downloadedBytes: bytes.byteLength,
+      decodedChannels: decodedStem.length,
+      decodedChannelFrames: decodedStem.map((channel) => channel.length),
+      decodedDurationSeconds: decodedStem[0]?.length / stem.sampleRate,
+      channelFrameCountsMatch: decodedStem.every((channel) => channel.length === stem.frames),
+    });
   }
   const section: SeparatedSection = {
     id: `full-${job.id}`,

@@ -319,6 +319,21 @@ export function AppShell() {
             analysisCalculatedDurationSeconds: audio.length / audio.sampleRate,
             analysisBeatCount: browserAnalysis.beats.length,
             analysisDownbeatCount: browserAnalysis.downbeats.length,
+            analysisBpm: browserAnalysis.bpm,
+            analysisMeter: browserAnalysis.meter,
+            firstBeatsSeconds: browserAnalysis.beats.slice(0, 12),
+            lastBeatsSeconds: browserAnalysis.beats.slice(-12),
+            firstDownbeatsSeconds: browserAnalysis.downbeats.slice(0, 12),
+            lastDownbeatsSeconds: browserAnalysis.downbeats.slice(-12),
+            beatIntervalsSeconds: browserAnalysis.beats.slice(1, 13).map((time, index) =>
+              time - browserAnalysis.beats[index]),
+            downbeatIntervalsSeconds: browserAnalysis.downbeats.slice(1, 13).map((time, index) =>
+              time - browserAnalysis.downbeats[index]),
+            analysisDurationDifferenceMs: (browserAnalysis.duration - audio.length / audio.sampleRate) * 1000,
+            analysisMarkersAsSourceFrames: {
+              firstBeats: browserAnalysis.beats.slice(0, 12).map((seconds) => Math.round(seconds * audio.sampleRate)),
+              firstDownbeats: browserAnalysis.downbeats.slice(0, 12).map((seconds) => Math.round(seconds * audio.sampleRate)),
+            },
             registeredFullStemSections: Object.values(timingProject.completedSections).map((section) => ({
               id: section.id,
               sampleRate: section.sampleRate,
