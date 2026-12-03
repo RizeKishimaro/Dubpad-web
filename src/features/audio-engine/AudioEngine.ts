@@ -1351,10 +1351,14 @@ class AudioEngine {
       : joinedSharedGroup
         ? this.getPositionAtContextTime(scheduleAt)
         : resumeTimelinePosition;
-    // Manual playback must replay a clip when the shared playhead has
-    // already passed its end. Timeline mapping would point beyond sourceEnd.
+    // A looped stem that joins an already-playing group must stay on the
+    // shared timeline even when the playhead is beyond this clip's first pass.
+    // scheduleClip() wraps its mapped source offset into [sourceStart, sourceEnd),
+    // so every stem reaches the same loop phase instead of restarting on its
+    // own click time. Non-looping clips still replay locally after their end.
     const outsideClip = targetPosition < clip.startTime || targetPosition >= clip.endTime;
-    const scheduleMode = !joinedSharedGroup || outsideClip
+    const shouldReplayLocally = outsideClip && !clip.loopEnabled;
+    const scheduleMode = !joinedSharedGroup || shouldReplayLocally
       ? "clip-local"
       : "timeline";
     if (scheduleMode === "clip-local") this.localPlaybackClipIds.add(clipId);
