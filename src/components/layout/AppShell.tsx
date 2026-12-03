@@ -283,7 +283,22 @@ export function AppShell() {
     const controller = new AbortController();
     cancelCurrentJob.current = () => controller.abort();
     void (async () => {
-      const audio = await getAudioContext().decodeAudioData(await file.arrayBuffer());
+      const audioContext = getAudioContext();
+      const encodedBytes = file.size;
+      const audio = await audioContext.decodeAudioData(await file.arrayBuffer());
+      console.info("[DubPad timing] Browser source decoded", {
+        importId,
+        fileName: file.name,
+        fileBytes: encodedBytes,
+        fileType: file.type || "unknown",
+        audioContextSampleRate: audioContext.sampleRate,
+        decodedBufferSampleRate: audio.sampleRate,
+        decodedBufferChannels: audio.numberOfChannels,
+        decodedBufferFrames: audio.length,
+        decodedBufferDurationSeconds: audio.duration,
+        decodedBufferCalculatedDurationSeconds: audio.length / audio.sampleRate,
+        sampleRateDifference: audio.sampleRate - audioContext.sampleRate,
+      });
       if (activeImport.current !== importId || controller.signal.aborted) return;
 
       let browserAnalysis: AnalysisResult | null = null;
@@ -293,6 +308,31 @@ export function AppShell() {
         if (finalized || !browserAnalysis || !stemsReady ||
           activeImport.current !== importId || controller.signal.aborted) return;
         try {
+          const timingProject = getProjectState();
+          const fullStemSection = Object.values(timingProject.completedSections).find((section) =>
+            section.startSample === 0 && section.endSample === audio.length);
+          console.info("[DubPad timing] Finalizing browser analysis against stem timeline", {
+            importId,
+            analysisDurationSeconds: browserAnalysis.duration,
+            analysisSampleRate: audio.sampleRate,
+            analysisFrames: audio.length,
+            analysisCalculatedDurationSeconds: audio.length / audio.sampleRate,
+            analysisBeatCount: browserAnalysis.beats.length,
+            analysisDownbeatCount: browserAnalysis.downbeats.length,
+            registeredFullStemSections: Object.values(timingProject.completedSections).map((section) => ({
+              id: section.id,
+              sampleRate: section.sampleRate,
+              frames: section.endSample - section.startSample,
+              durationSeconds: (section.endSample - section.startSample) / section.sampleRate,
+              startSample: section.startSample,
+              endSample: section.endSample,
+            })),
+            matchingFullStemSection: fullStemSection ? {
+              sampleRate: fullStemSection.sampleRate,
+              frames: fullStemSection.endSample,
+              durationSeconds: fullStemSection.endSample / fullStemSection.sampleRate,
+            } : null,
+          });
           setClientAnalysisTimeline(browserAnalysis, audio.sampleRate, audio.length);
           const sections = segmentLoadedStemsAtDownbeats(browserAnalysis, audio.sampleRate, audio.length);
           finalized = true;
