@@ -590,8 +590,31 @@ export async function startBackendSeparationFromFile(
   form.set("sample_rate", String(audio.sampleRate));
   form.set("channels", String(audio.numberOfChannels));
   form.set("frame_count", String(audio.length));
+  console.info("[DubPad timing] Uploading original file with browser-decoded metadata", {
+    projectId: project.id,
+    fileName: file.name,
+    fileBytes: file.size,
+    fileType: file.type || "unknown",
+    submittedSampleRate: audio.sampleRate,
+    submittedChannels: audio.numberOfChannels,
+    submittedFrameCount: audio.length,
+    submittedDurationSeconds: audio.length / audio.sampleRate,
+    warning: "These metadata values describe the decoded AudioBuffer; backend logs will compare them with the uploaded file itself.",
+  });
   const uploadResponse = await fetch(apiUrl(`projects/${encodeURIComponent(project.id)}/audio`), { method: "POST", body: form, signal });
-  const asset = await responseJson<{ id: string }>(uploadResponse, "Could not upload audio for HTDemucs");
+  const asset = await responseJson<{ id: string; sample_rate?: number; channels?: number; frame_count?: number; duration_seconds?: number }>(uploadResponse, "Could not upload audio for HTDemucs");
+  console.info("[DubPad timing] Backend accepted uploaded source metadata", {
+    projectId: project.id,
+    assetId: asset.id,
+    backendSampleRate: asset.sample_rate,
+    backendChannels: asset.channels,
+    backendFrames: asset.frame_count,
+    backendDurationSeconds: asset.duration_seconds,
+    browserSampleRate: audio.sampleRate,
+    browserFrames: audio.length,
+    sampleRateDifference: typeof asset.sample_rate === "number" ? audio.sampleRate - asset.sample_rate : null,
+    durationDifferenceSeconds: typeof asset.duration_seconds === "number" ? audio.length / audio.sampleRate - asset.duration_seconds : null,
+  });
   return startBackendSeparation(project.id, asset.id, callbacks, signal);
 }
 
