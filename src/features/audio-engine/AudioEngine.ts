@@ -722,10 +722,25 @@ class AudioEngine {
       ? 0
       : Math.max(0, clip.startTime - timelinePosition);
 
+    // Resolve loop phase in integer AudioBuffer frames BEFORE mapping.
+    // The mapper rejects offsets beyond bufferLength, so wrapping after the
+    // mapping (as the old code did) can never work for a playhead past clip end.
+    let mappingTimelinePosition = timelinePosition;
+    if (scheduleMode === "timeline" && clip.loopEnabled &&
+      timelinePosition >= clip.endTime) {
+      const sourceRangeFrames = sourceEndSample - sourceStartSample;
+      const elapsedFrames = Math.round(
+        (timelinePosition - clip.startTime) * buffer.sampleRate,
+      );
+      if (sourceRangeFrames <= 0 || !Number.isSafeInteger(elapsedFrames)) return;
+      const loopPhaseFrames = elapsedFrames % sourceRangeFrames;
+      mappingTimelinePosition = clip.startTime + loopPhaseFrames / buffer.sampleRate;
+    }
+
     const mappedSource = scheduleMode === "clip-local"
       ? null
       : mapTimelineToClipSource({
-        timelinePosition,
+        timelinePosition: mappingTimelinePosition,
         clipStartTime: clip.startTime,
         sourceStartSample,
         bufferSampleRate: buffer.sampleRate,
