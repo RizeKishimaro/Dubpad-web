@@ -49,6 +49,7 @@ export class VanillaAudioPlayback {
   private position = 0;
   private duration = 0;
   private playing = false;
+  private playGeneration = 0;
   private disposed = false;
   private muted = new Set<StemName>();
   private soloed = new Set<StemName>();
@@ -136,7 +137,7 @@ export class VanillaAudioPlayback {
     this.clips = clips.map((clip) => ({ ...clip }));
     this.duration = this.clips.reduce((end, clip) => clip.active ? Math.max(end, clip.endTime) : end, 0);
     this.position = Math.min(position, this.duration);
-    if (wasPlaying) this.play(this.position);
+    if (wasPlaying) void this.play(this.position);
   }
 
   setMuted(stem: StemName, muted: boolean): void {
@@ -156,9 +157,12 @@ export class VanillaAudioPlayback {
     this.refreshGains();
   }
 
-  play(fromSeconds = this.position): void {
+  async play(fromSeconds = this.position): Promise<void> {
     this.assertAlive();
     if (!Number.isFinite(fromSeconds)) throw new Error("Playback position must be finite.");
+    const generation = ++this.playGeneration;
+    await this.context.resume();
+    if (generation !== this.playGeneration || this.disposed) return;
     this.stopSources();
     this.position = Math.max(0, Math.min(fromSeconds, this.duration));
     if (this.position >= this.duration || !this.clips.some((clip) => clip.active && clip.endTime > this.position)) {
@@ -215,6 +219,7 @@ export class VanillaAudioPlayback {
   }
 
   pause(): void {
+    this.playGeneration++;
     if (!this.playing) return;
     this.position = this.readPosition();
     this.playing = false;
@@ -223,20 +228,21 @@ export class VanillaAudioPlayback {
     this.emit("pause");
   }
 
-  resume(): void {
+  async resume(): Promise<void> {
     if (this.playing) return;
-    this.play(this.position);
+    await this.play(this.position);
   }
 
   seek(seconds: number): void {
     if (!Number.isFinite(seconds)) return;
     const shouldResume = this.playing;
     this.position = Math.max(0, Math.min(seconds, this.duration));
-    if (shouldResume) this.play(this.position);
+    if (shouldResume) void this.play(this.position);
     else this.emit("seek");
   }
 
   stop(): void {
+    this.playGeneration++;
     this.playing = false;
     this.position = 0;
     this.cancelPositionNotifications();
