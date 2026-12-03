@@ -390,6 +390,31 @@ export function segmentLoadedStemsAtDownbeats(
   const sections = buildSectionsFromClientAnalysis(
     fullSong.id, analysis, sampleRate, frameCount, fullSong.stems, getProjectState().segmentSize,
   );
+  console.groupCollapsed("[DubPad timing] Generated section frame schedule", {
+    sectionCount: sections.length,
+    sampleRate,
+    sourceFrames: frameCount,
+    sourceDurationSeconds: frameCount / sampleRate,
+  });
+  for (const section of sections) {
+    console.debug("[DubPad timing] Section boundaries", {
+      sectionId: section.id,
+      index: section.index,
+      startSample: section.startSample,
+      endSample: section.endSample,
+      frameCount: section.endSample - section.startSample,
+      sampleRate: section.sampleRate,
+      startTimeSeconds: section.startTime,
+      endTimeSeconds: section.endTime,
+      durationSeconds: section.duration,
+      stems: Object.fromEntries(STEM_NAMES.map((name) => [name, {
+        channels: section.stems[name].length,
+        channelFrames: section.stems[name].map((channel) => channel.length),
+        expectedFrames: section.endSample - section.startSample,
+      }])),
+    });
+  }
+  console.groupEnd();
   audioEngine.stop();
   audioEngine.clearPreparedBuffers();
   resetClips();
