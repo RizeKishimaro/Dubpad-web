@@ -243,7 +243,7 @@ export function groupBars(
 export function createSeparationSections(
   chunks: MusicalChunk[],
   sampleRate: number,
-  barsPerSection: 1 | 2 | 4 | 8 = 4,
+  barsPerSection: 1 | 2 | 4 | 8 = 1,
   overlapSeconds = 1,
 ): SeparationSection[] {
   if (!Number.isFinite(sampleRate) || sampleRate <= 0) {
