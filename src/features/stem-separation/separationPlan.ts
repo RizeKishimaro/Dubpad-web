@@ -21,7 +21,7 @@ export type SeparationPlan = {
 export function buildSeparationPlan(
   analysis: AnalysisResult,
   sampleRate: number,
-  barsPerSection: 1 | 2 | 4 | 8 = 4,
+  barsPerSection: 1 | 2 | 4 | 8 = 1,
   overlapSeconds = 1,
 ): SeparationPlan {
   if (!analysis.downbeats.length) {
