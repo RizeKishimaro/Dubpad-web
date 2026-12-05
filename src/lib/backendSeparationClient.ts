@@ -93,7 +93,7 @@ export async function restoreLastServerProject(signal?: AbortSignal): Promise<bo
     timelineCorrections: saved.timelineCorrections ?? {},
     beatSnapMode: saved.beatSnapMode ?? "off",
     downbeatPhaseOffsetSamples: saved.downbeatPhaseOffsetSamples ?? 0,
-    segmentSize: saved.segmentSize ?? "10sec",
+    segmentSize: saved.segmentSize ?? "1bar",
     sections: saved.sections ?? [],
     status: "imported",
   }, []);
@@ -220,7 +220,7 @@ export function buildSectionSchedule(
   frames: number,
   beatSamples: number[],
   downbeatSamples: number[],
-  segmentSize: ArrangementSegmentSize = "10sec",
+  segmentSize: ArrangementSegmentSize = "1bar",
   beatsPerBar = 4,
 ): SeparationSection[] {
   if (!Number.isSafeInteger(sampleRate) || sampleRate <= 0 || !Number.isSafeInteger(frames) || frames <= 0 ||
@@ -375,7 +375,7 @@ export function buildSectionsFromClientAnalysis(
   sampleRate: number,
   frames: number,
   stems: Record<StemName, Float32Array[]>,
-  segmentSize: ArrangementSegmentSize = "10sec",
+  segmentSize: ArrangementSegmentSize = "1bar",
 ): SeparatedSection[] {
   if (!Number.isSafeInteger(sampleRate) || sampleRate <= 0 ||
     !Number.isSafeInteger(frames) || frames <= 0 ||
