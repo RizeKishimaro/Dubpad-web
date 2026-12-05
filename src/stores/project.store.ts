@@ -35,7 +35,7 @@ export type MasterTimeline = {
 };
 
 export type BeatSnapMode = "off" | "beat" | "bar";
-export type ArrangementSegmentSize = "1bar" | "2bars" | "4bars" | "beat";
+export type ArrangementSegmentSize = "10sec" | "1bar" | "2bars" | "4bars" | "beat";
 
 export type BeatMarkerGrid = {
   sampleRate: number;
@@ -83,7 +83,7 @@ const initialState: ProjectState = {
   timelineCorrections: {},
   beatSnapMode: "off",
   downbeatPhaseOffsetSamples: 0,
-  segmentSize: "1bar",
+  segmentSize: "10sec",
   sections: [],
   completedSections: {},
   sectionProgress: {},
