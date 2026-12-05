@@ -21,7 +21,7 @@ import {
 
 const BACKEND_API_BASE = API_BASE_URL;
 const STEM_NAMES = ["drums", "bass", "other", "vocals"] as const;
-export type ArrangementSegmentSize = "1bar" | "2bars" | "4bars" | "beat";
+export type ArrangementSegmentSize = "10sec" | "1bar" | "2bars" | "4bars" | "beat";
 
 export type BackendJob = {
   id: string;
@@ -93,7 +93,7 @@ export async function restoreLastServerProject(signal?: AbortSignal): Promise<bo
     timelineCorrections: saved.timelineCorrections ?? {},
     beatSnapMode: saved.beatSnapMode ?? "off",
     downbeatPhaseOffsetSamples: saved.downbeatPhaseOffsetSamples ?? 0,
-    segmentSize: saved.segmentSize ?? "1bar",
+    segmentSize: saved.segmentSize ?? "10sec",
     sections: saved.sections ?? [],
     status: "imported",
   }, []);
@@ -220,22 +220,21 @@ export function buildSectionSchedule(
   frames: number,
   beatSamples: number[],
   downbeatSamples: number[],
-  segmentSize: ArrangementSegmentSize = "1bar",
+  segmentSize: ArrangementSegmentSize = "10sec",
   beatsPerBar = 4,
 ): SeparationSection[] {
   if (!Number.isSafeInteger(sampleRate) || sampleRate <= 0 || !Number.isSafeInteger(frames) || frames <= 0 ||
     !Number.isInteger(beatsPerBar) || beatsPerBar <= 0) {
     throw new Error("Invalid source timeline for section generation.");
   }
-  // Arrangement construction is gated on completed browser-side whole-song analysis.
-  // A missing downbeat sequence is never repaired from a guessed BPM or chunk timing.
   if (downbeatSamples.length === 0) {
     throw new Error("Whole-song browser downbeat analysis must complete before sectioning stems.");
   }
-  if (segmentSize === "beat" && beatSamples.length === 0) {
-    throw new Error("Whole-song browser beat analysis must complete before beat sectioning stems.");
+  if ((segmentSize === "beat" || segmentSize === "10sec") && beatSamples.length === 0) {
+    throw new Error("Whole-song browser beat analysis must complete before beat-aligned sectioning stems.");
   }
-  const sourceBoundaries = segmentSize === "beat"
+
+  const sourceBoundaries = segmentSize === "beat" || segmentSize === "10sec"
     ? beatSamples
     : completeMissingDownbeats(beatSamples, downbeatSamples, beatsPerBar);
   for (const sample of sourceBoundaries) {
@@ -248,43 +247,83 @@ export function buildSectionSchedule(
     .slice()
     .sort((a, b) => a - b)
     .filter((sample, index, all) => index === 0 || sample !== all[index - 1]);
-  const groupSize = segmentSize === "beat" ? 1 : Number(segmentSize[0]);
-  const ranges: Array<{ start: number; end: number; startBar: number; endBar: number; kind: SeparationSection["kind"] }> = [];
-  if (!markers.length) {
-    ranges.push({ start: 0, end: frames, startBar: 0, endBar: 0, kind: "bars" });
-  } else {
+
+  type Range = { start: number; end: number; startBar: number; endBar: number; kind: SeparationSection["kind"] };
+  const ranges: Range[] = [];
+  if (segmentSize === "10sec") {
+    if (markers.length === 0) throw new Error("Beat markers are required for 10-second beat-aligned sectioning.");
     if (markers[0] > 0) ranges.push({ start: 0, end: markers[0], startBar: 0, endBar: 0, kind: "pickup" });
-    for (let index = 0; index < markers.length; index++) {
+
+    // Each boundary is selected from the detected beat grid. The nearest beat
+    // to the 10-second target wins; the final section ends at the exact source end.
+    let beatIndex = 0;
+    while (beatIndex < markers.length) {
+      const startSample = markers[beatIndex];
+      const targetSample = startSample + sampleRate * 10;
+      let bestIndex = beatIndex + 1;
+      let bestDistance = Number.POSITIVE_INFINITY;
+      for (let candidate = beatIndex + 1; candidate <= markers.length; candidate++) {
+        const boundary = candidate < markers.length ? markers[candidate] : frames;
+        const distance = Math.abs(boundary - targetSample);
+        if (distance < bestDistance) {
+          bestDistance = distance;
+          bestIndex = candidate;
+        }
+        // Markers are ordered, so once we pass the target and are farther
+        // than the current best, later candidates cannot improve the result.
+        if (boundary > targetSample && distance > bestDistance) break;
+      }
+      const endSample = bestIndex < markers.length ? markers[bestIndex] : frames;
+      if (endSample <= startSample) throw new Error("Beat-aligned section generation did not advance the source timeline.");
+      const startBar = Math.floor(beatIndex / beatsPerBar) + 1;
+      const endBeatIndex = Math.max(beatIndex, bestIndex - 1);
       ranges.push({
-        start: markers[index],
-        end: markers[index + 1] ?? frames,
-        startBar: segmentSize === "beat" ? Math.floor(index / beatsPerBar) + 1 : index + 1,
-        endBar: segmentSize === "beat" ? Math.floor(index / beatsPerBar) + 1 : index + 1,
+        start: startSample,
+        end: endSample,
+        startBar,
+        endBar: Math.floor(endBeatIndex / beatsPerBar) + 1,
         kind: "bars",
       });
+      beatIndex = bestIndex;
     }
+  } else {
+    const groupSize = segmentSize === "beat" ? 1 : Number(segmentSize[0]);
+    if (!markers.length) {
+      ranges.push({ start: 0, end: frames, startBar: 0, endBar: 0, kind: "bars" });
+    } else {
+      if (markers[0] > 0) ranges.push({ start: 0, end: markers[0], startBar: 0, endBar: 0, kind: "pickup" });
+      for (let index = 0; index < markers.length; index++) {
+        ranges.push({
+          start: markers[index],
+          end: markers[index + 1] ?? frames,
+          startBar: segmentSize === "beat" ? Math.floor(index / beatsPerBar) + 1 : index + 1,
+          endBar: segmentSize === "beat" ? Math.floor(index / beatsPerBar) + 1 : index + 1,
+          kind: "bars",
+        });
+      }
+    }
+    const grouped: Range[] = [];
+    for (let index = 0; index < ranges.length;) {
+      const first = ranges[index];
+      if (first.kind === "pickup") {
+        grouped.push(first);
+        index++;
+        continue;
+      }
+      const selected = ranges.slice(index, index + groupSize);
+      grouped.push({
+        start: selected[0].start,
+        end: selected[selected.length - 1].end,
+        startBar: selected[0].startBar,
+        endBar: selected[selected.length - 1].endBar,
+        kind: "bars",
+      });
+      index += selected.length;
+    }
+    ranges.splice(0, ranges.length, ...grouped);
   }
 
-  const grouped: typeof ranges = [];
-  for (let index = 0; index < ranges.length;) {
-    const first = ranges[index];
-    if (first.kind === "pickup") {
-      grouped.push(first);
-      index++;
-      continue;
-    }
-    const selected = ranges.slice(index, index + groupSize);
-    grouped.push({
-      start: selected[0].start,
-      end: selected[selected.length - 1].end,
-      startBar: selected[0].startBar,
-      endBar: selected[selected.length - 1].endBar,
-      kind: "bars",
-    });
-    index += selected.length;
-  }
-
-  return grouped.map((range, index) => {
+  return ranges.map((range, index) => {
     const id = `${jobId.replaceAll("-", "")}-${segmentSize}-${String(index).padStart(6, "0")}`;
     return {
       id,
@@ -336,7 +375,7 @@ export function buildSectionsFromClientAnalysis(
   sampleRate: number,
   frames: number,
   stems: Record<StemName, Float32Array[]>,
-  segmentSize: ArrangementSegmentSize = "4bars",
+  segmentSize: ArrangementSegmentSize = "10sec",
 ): SeparatedSection[] {
   if (!Number.isSafeInteger(sampleRate) || sampleRate <= 0 ||
     !Number.isSafeInteger(frames) || frames <= 0 ||
