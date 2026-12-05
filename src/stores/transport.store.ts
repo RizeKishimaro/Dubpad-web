@@ -32,9 +32,22 @@ const frameListeners = new Set<() => void>();
 const frameRenderers = new Set<(position: number) => void>();
 let framePosition = 0;
 
-function publishFrame(position: number) {
+// Keep the visual clock smooth for direct DOM renderers, but avoid forcing
+// React subscribers through a full render at the display's 60/120 Hz rate.
+const REACT_FRAME_NOTIFICATION_INTERVAL_MS = 1000 / 15;
+let lastReactFrameNotificationAt = 0;
+
+function publishFrame(position: number, notifyReactImmediately = false) {
   framePosition = position;
-  frameListeners.forEach(listener => listener());
+  const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+  if (
+    notifyReactImmediately ||
+    now - lastReactFrameNotificationAt >= REACT_FRAME_NOTIFICATION_INTERVAL_MS
+  ) {
+    lastReactFrameNotificationAt = now;
+    frameListeners.forEach(listener => listener());
+  }
+  // High-frequency visuals can subscribe here without triggering React renders.
   frameRenderers.forEach(render => render(position));
 }
 
@@ -68,7 +81,7 @@ export function updateTransport(
 ) {
   state = { ...state, ...partial };
   if (partial.currentTime !== undefined) {
-    publishFrame(partial.currentTime);
+    publishFrame(partial.currentTime, true);
   }
   emit();
 }
@@ -103,6 +116,6 @@ export function useTransportPosition() {
 
 export function resetTransport() {
   state = { ...initialState };
-  publishFrame(0);
+  publishFrame(0, true);
   emit();
 }
