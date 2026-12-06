@@ -696,7 +696,7 @@ export function ArrangementGrid({
       className={`arrangement-grid ${project.status === "separating" ? "is-processing" : ""} ${isLoadingPreview ? "is-loading-preview" : ""}`}
       aria-label="Song arrangement"
       style={{
-        "--arrangement-rows": rowCount,
+        "--arrangement-rows": isLoadingPreview ? 22 : rowCount,
       } as CSSProperties}
     >
       <div
