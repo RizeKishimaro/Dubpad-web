@@ -94,6 +94,11 @@ export function AppShell() {
     audioEngine.stop();
   }, []);
 
+  // Remove the legacy auto-restore pointer on every app start.
+  useEffect(() => {
+    try { localStorage.removeItem("dubpad:last-server-project"); } catch { /* Storage may be unavailable. */ }
+  }, []);
+
   // Protect an active session from accidental refresh or tab close.
   // The browser displays its own native confirmation dialog.
   useEffect(() => {
