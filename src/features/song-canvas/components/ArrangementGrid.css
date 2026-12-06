@@ -683,3 +683,116 @@
   align-items: center;
   justify-content: center;
 }
+
+
+/* Figma: Desktop - Loading (962:123151)
+   The four stem lanes keep the editor's existing grid and track headers.
+   Loading placeholders pulse on the same 2.4s loop as the Figma prototype,
+   staggered by 168ms per row. */
+.arrangement-grid.is-loading-preview {
+  min-height: calc(22 * var(--canvas-grid-size));
+  overflow: visible;
+}
+
+.arrangement-grid.is-loading-preview .arrangement-loading-cell {
+  position: absolute;
+  top: 1px;
+  left: 0;
+  display: block;
+  height: calc(var(--canvas-grid-size) - 2px);
+  border: 1px solid #1a1a1a;
+  opacity: 0.2;
+  animation: dubpad-loading-pulse 2.4s linear infinite;
+  animation-delay: calc((var(--loading-row, 1) - 1) * -168ms);
+  pointer-events: none;
+}
+
+.arrangement-grid.is-loading-preview .arrangement-loading-cell > span {
+  display: none;
+}
+
+.arrangement-grid.is-loading-preview .arrangement-loading-cell--drums,
+.arrangement-grid.is-loading-preview .arrangement-loading-cell--bass {
+  width: 100%;
+  background-color: #fffff9;
+}
+
+.arrangement-grid.is-loading-preview .arrangement-loading-cell--drums::after,
+.arrangement-grid.is-loading-preview .arrangement-loading-cell--bass::after {
+  content: "";
+  position: absolute;
+  inset: 25% 0;
+  opacity: 0.8;
+  background:
+    repeating-linear-gradient(
+      90deg,
+      transparent 0 3px,
+      currentColor 3px 4px,
+      transparent 4px 7px
+    );
+}
+
+.arrangement-grid.is-loading-preview .arrangement-loading-cell--drums {
+  color: #f1531c;
+}
+
+.arrangement-grid.is-loading-preview .arrangement-loading-cell--bass {
+  color: #308ce8;
+}
+
+.arrangement-grid.is-loading-preview .arrangement-loading-cell--other {
+  width: 100%;
+  border-color: transparent;
+  background: #e663b6;
+  animation-delay: calc((var(--loading-row, 1) - 1) * -168ms - 864ms);
+}
+
+.arrangement-grid.is-loading-preview .arrangement-loading-cell--vocals {
+  width: 100%;
+  border-color: transparent;
+  background: #159966;
+  animation-delay: calc((var(--loading-row, 1) - 1) * -168ms - 1728ms);
+}
+
+/* The reference shows empty drum rows and bass lanes finishing earlier. */
+.arrangement-grid.is-loading-preview .arrangement-track--drums .arrangement-row:nth-child(2) .arrangement-loading-cell,
+.arrangement-grid.is-loading-preview .arrangement-track--drums .arrangement-row:nth-child(14) .arrangement-loading-cell,
+.arrangement-grid.is-loading-preview .arrangement-track--bass .arrangement-row:nth-child(n + 12) .arrangement-loading-cell {
+  display: none;
+}
+
+.arrangement-grid.is-loading-preview .arrangement-loading-footer {
+  position: absolute;
+  top: calc(21 * var(--canvas-grid-size));
+  left: 0;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  width: var(--arrangement-width);
+  height: var(--canvas-grid-size);
+  padding: 3px 10px 3px 0;
+  background: #1a1a1a;
+  color: #f1e9dc;
+}
+
+.arrangement-grid.is-loading-preview .arrangement-loading-footer span {
+  font-family: var(--ui-font, ui-monospace, monospace);
+  font-size: 25px;
+  font-weight: 700;
+  line-height: 0.78;
+  letter-spacing: -1.8px;
+  text-align: left;
+}
+
+@keyframes dubpad-loading-pulse {
+  0%, 100% { opacity: 0.2; }
+  50% { opacity: 0.5; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .arrangement-grid.is-loading-preview .arrangement-loading-cell {
+    animation: none;
+    opacity: 0.35;
+  }
+}
