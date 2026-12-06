@@ -12,7 +12,7 @@ import { analyzeAudio, type AnalysisResult } from "../../features/audio-analysis
 import { audioEngine } from "../../features/audio-engine/AudioEngine";
 import { getAudioContext } from "../../features/audio-engine/AudioContextManager";
 import { API_BASE_URL } from "../../lib/api";
-import { restoreLastServerProject, segmentLoadedStemsAtDownbeats, startBackendSeparationFromFile } from "../../lib/backendSeparationClient";
+import { segmentLoadedStemsAtDownbeats, startBackendSeparationFromFile } from "../../lib/backendSeparationClient";
 import { getTransportSnapshot } from "../../stores/transport.store";
 import type { SeparatedSection } from "../../features/stem-separation/separationScheduler";
 import {
@@ -94,6 +94,18 @@ export function AppShell() {
     audioEngine.stop();
   }, []);
 
+  // Protect an active session from accidental refresh or tab close.
+  // The browser displays its own native confirmation dialog.
+  useEffect(() => {
+    if (!project.file) return;
+    const warnBeforeLeaving = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", warnBeforeLeaving);
+    return () => window.removeEventListener("beforeunload", warnBeforeLeaving);
+  }, [project.file]);
+
   // Debounced server autosave contains only durable timeline and clip data.
   // Playback position, selection, hover and audio PCM are intentionally absent.
   useEffect(() => {
@@ -148,18 +160,6 @@ export function AppShell() {
   }, [project.backendProjectId, project.analysis, project.masterTimeline, project.beatMarkerGrid,
     project.timelineCorrections, project.beatSnapMode, project.downbeatPhaseOffsetSamples,
     project.segmentSize, project.sections, project.status]);
-
-  // Audio and project recovery use the backend only. No browser database is
-  // opened or written during startup; decoded PCM remains in memory.
-  useEffect(() => {
-    const recoveryController = new AbortController();
-    void restoreLastServerProject(recoveryController.signal).catch((error: unknown) => {
-      if (!recoveryController.signal.aborted) {
-        console.warn("Could not restore the server project", error);
-      }
-    });
-    return () => recoveryController.abort();
-  }, []);
 
   useEffect(() => {
     if (!import.meta.env.DEV || !new URLSearchParams(location.search).has("e2e")) {
