@@ -163,11 +163,9 @@ export function setImportedAudio(file: File, audio: AudioBuffer | null = null) {
 }
 
 export function setBackendProjectId(backendProjectId: string | null) {
+  // Project IDs are session-only. Never persist the last project in localStorage.
   if (typeof localStorage !== "undefined") {
-    try {
-      if (backendProjectId) localStorage.setItem("dubpad:last-server-project", backendProjectId);
-      else localStorage.removeItem("dubpad:last-server-project");
-    } catch { /* Server remains authoritative when browser storage is unavailable. */ }
+    try { localStorage.removeItem("dubpad:last-server-project"); } catch { /* Storage may be unavailable. */ }
   }
   updateState({ backendProjectId, serverSaveStatus: "idle" });
 }
