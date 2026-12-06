@@ -703,7 +703,7 @@
   border: 1px solid #1a1a1a;
   opacity: 0.2;
   animation: dubpad-loading-pulse 2.4s linear infinite;
-  animation-delay: calc((var(--loading-row, 1) - 1) * -168ms);
+  animation-delay: calc(0ms - var(--loading-delay, 0ms));
   pointer-events: none;
 }
 
@@ -744,14 +744,14 @@
   width: 100%;
   border-color: transparent;
   background: #e663b6;
-  animation-delay: calc((var(--loading-row, 1) - 1) * -168ms - 864ms);
+  animation-delay: calc(0ms - var(--loading-delay, 0ms) - 864ms);
 }
 
 .arrangement-grid.is-loading-preview .arrangement-loading-cell--vocals {
   width: 100%;
   border-color: transparent;
   background: #159966;
-  animation-delay: calc((var(--loading-row, 1) - 1) * -168ms - 1728ms);
+  animation-delay: calc(0ms - var(--loading-delay, 0ms) - 1728ms);
 }
 
 /* The reference shows empty drum rows and bass lanes finishing earlier. */
