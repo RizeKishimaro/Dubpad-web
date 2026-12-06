@@ -41,8 +41,9 @@
   background-repeat: repeat;
 }
 
-/* Ocean-like loading motion: broad, soft water ripples drift through the
-   full-height lane, with a Windows-style shimmer passing over the surface. */
+/* Ocean-like loading travels vertically from the top of each lane to
+   the bottom. The moving ripples form broad horizontal water crests; the
+   soft shimmer is a full-width band that follows the same downward path. */
 .arrangement-grid.is-processing .arrangement-track::before,
 .arrangement-grid.is-processing .arrangement-track::after {
   content: "";
@@ -56,36 +57,38 @@
   opacity: 0.48;
   background-image:
     repeating-radial-gradient(
-      ellipse 125px 68px at 50% 100%,
-      transparent 0 30px,
-      rgba(255, 255, 255, 0.2) 31px 33px,
-      transparent 34px 58px
+      ellipse 180px 90px at 50% 0%,
+      transparent 0 34px,
+      rgba(255, 255, 255, 0.22) 35px 38px,
+      transparent 39px 68px
     ),
     repeating-radial-gradient(
-      ellipse 170px 88px at 50% 0%,
-      transparent 0 42px,
-      rgba(255, 255, 255, 0.12) 43px 45px,
-      transparent 46px 76px
+      ellipse 140px 74px at 50% 0%,
+      transparent 0 28px,
+      rgba(255, 255, 255, 0.12) 29px 31px,
+      transparent 32px 56px
     );
-  background-size: 260px 190px, 340px 230px;
-  background-position: 0 0, 90px 70px;
-  animation: dubpad-ocean-drift 8s linear infinite;
+  background-size: 100% 240px, 100% 190px;
+  background-position: 0 -240px, 0 -190px;
+  background-repeat: repeat-y;
+  animation: dubpad-ocean-flow-down 5.8s linear infinite;
 }
 
 .arrangement-grid.is-processing .arrangement-track::after {
-  opacity: 0.58;
+  opacity: 0.54;
   background:
     linear-gradient(
-      112deg,
+      180deg,
       transparent 0%,
-      rgba(255, 255, 255, 0.02) 34%,
-      rgba(255, 255, 255, 0.3) 48%,
-      rgba(255, 255, 255, 0.08) 54%,
-      transparent 70%
+      rgba(255, 255, 255, 0.025) 34%,
+      rgba(255, 255, 255, 0.3) 49%,
+      rgba(255, 255, 255, 0.08) 56%,
+      transparent 72%
     );
-  background-size: 220% 100%;
-  background-position: 120% 0;
-  animation: dubpad-ocean-shimmer 3.4s ease-in-out infinite;
+  background-size: 100% 220%;
+  background-position: 0 -220%;
+  background-repeat: no-repeat;
+  animation: dubpad-ocean-shimmer-down 3.2s ease-in-out infinite;
 }
 
 .arrangement-grid.is-processing .arrangement-track > .arrangement-row {
@@ -93,24 +96,18 @@
   z-index: 1;
 }
 
-@keyframes dubpad-ocean-drift {
-  from { background-position: 0 0, 90px 70px; }
-  to { background-position: -260px 95px, 430px -45px; }
+@keyframes dubpad-ocean-flow-down {
+  from { background-position: 0 -240px, 0 -190px; }
+  to { background-position: 0 240px, 0 190px; }
 }
 
-@keyframes dubpad-ocean-shimmer {
-  0% { background-position: 120% 0; }
-  100% { background-position: -120% 0; }
+@keyframes dubpad-ocean-shimmer-down {
+  0% { background-position: 0 -220%; }
+  100% { background-position: 0 220%; }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .arrangement-grid.is-processing .arrangement-track::before,
-  .arrangement-grid.is-processing .arrangement-track::after {
-    animation: none;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
   .arrangement-grid.is-processing .arrangement-track::after {
     animation: none;
   }
