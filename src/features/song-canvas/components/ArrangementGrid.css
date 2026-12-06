@@ -41,54 +41,50 @@
   background-repeat: repeat;
 }
 
-/* Ocean-like loading travels vertically from the top of each lane to
-   the bottom. The moving ripples form broad horizontal water crests; the
-   soft shimmer is a full-width band that follows the same downward path. */
-.arrangement-grid.is-processing .arrangement-track::before,
+/* A single coloured loading line sweeps down each stem lane, like a
+   desktop OS progress indicator. Each lane uses a slightly different cycle. */
+.arrangement-grid.is-processing .arrangement-track::before {
+  content: none;
+}
+
 .arrangement-grid.is-processing .arrangement-track::after {
   content: "";
   position: absolute;
-  inset: 0;
-  z-index: 0;
+  top: -2px;
+  left: 0;
+  right: 0;
+  height: 2px;
+  z-index: 2;
   pointer-events: none;
+  opacity: 0.5;
+  background: var(--loading-sweep-color, #ffffff);
+  box-shadow: 0 0 7px var(--loading-sweep-color, #ffffff);
+  animation: dubpad-loading-sweep var(--loading-sweep-duration, 3.2s) linear infinite;
+  animation-delay: var(--loading-sweep-delay, 0s);
 }
 
-.arrangement-grid.is-processing .arrangement-track::before {
-  opacity: 0.48;
-  background-image:
-    repeating-radial-gradient(
-      ellipse 180px 90px at 50% 0%,
-      transparent 0 34px,
-      rgba(255, 255, 255, 0.22) 35px 38px,
-      transparent 39px 68px
-    ),
-    repeating-radial-gradient(
-      ellipse 140px 74px at 50% 0%,
-      transparent 0 28px,
-      rgba(255, 255, 255, 0.12) 29px 31px,
-      transparent 32px 56px
-    );
-  background-size: 100% 240px, 100% 190px;
-  background-position: 0 -240px, 0 -190px;
-  background-repeat: repeat-y;
-  animation: dubpad-ocean-flow-down 5.8s linear infinite;
+.arrangement-grid.is-processing .arrangement-track:nth-child(1) {
+  --loading-sweep-color: #eb705b;
+  --loading-sweep-duration: 3.1s;
+  --loading-sweep-delay: -0.4s;
 }
 
-.arrangement-grid.is-processing .arrangement-track::after {
-  opacity: 0.54;
-  background:
-    linear-gradient(
-      180deg,
-      transparent 0%,
-      rgba(255, 255, 255, 0.025) 34%,
-      rgba(255, 255, 255, 0.3) 49%,
-      rgba(255, 255, 255, 0.08) 56%,
-      transparent 72%
-    );
-  background-size: 100% 220%;
-  background-position: 0 -220%;
-  background-repeat: no-repeat;
-  animation: dubpad-ocean-shimmer-down 3.2s ease-in-out infinite;
+.arrangement-grid.is-processing .arrangement-track:nth-child(2) {
+  --loading-sweep-color: #5785dc;
+  --loading-sweep-duration: 3.8s;
+  --loading-sweep-delay: -1.2s;
+}
+
+.arrangement-grid.is-processing .arrangement-track:nth-child(3) {
+  --loading-sweep-color: #e174a6;
+  --loading-sweep-duration: 3.5s;
+  --loading-sweep-delay: -0.8s;
+}
+
+.arrangement-grid.is-processing .arrangement-track:nth-child(4) {
+  --loading-sweep-color: #67c797;
+  --loading-sweep-duration: 4.2s;
+  --loading-sweep-delay: -1.7s;
 }
 
 .arrangement-grid.is-processing .arrangement-track > .arrangement-row {
@@ -96,20 +92,15 @@
   z-index: 1;
 }
 
-@keyframes dubpad-ocean-flow-down {
-  from { background-position: 0 -240px, 0 -190px; }
-  to { background-position: 0 240px, 0 190px; }
-}
-
-@keyframes dubpad-ocean-shimmer-down {
-  0% { background-position: 0 -220%; }
-  100% { background-position: 0 220%; }
+@keyframes dubpad-loading-sweep {
+  from { top: -2px; }
+  to { top: 100%; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .arrangement-grid.is-processing .arrangement-track::before,
   .arrangement-grid.is-processing .arrangement-track::after {
     animation: none;
+    top: 50%;
   }
 }
 
