@@ -555,10 +555,11 @@ function TrackColumn({
               className="arrangement-row"
               key={row}
             >
-              {processing && rowClips.length === 0 && (
+              {processing && rowCount === 21 && rowClips.length === 0 && (
                 <div
                   className={`arrangement-loading-cell arrangement-loading-cell--${type}`}
                   data-loading-row={row}
+                  style={{ "--loading-row": row } as CSSProperties}
                   aria-label={`${TRACK_LABELS[type]} stem processing`}
                   data-testid={`processing-track-${type}`}
                 >
