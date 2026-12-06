@@ -691,7 +691,7 @@ export function ArrangementGrid({
 
   return (
     <section
-      className="arrangement-grid"
+      className={`arrangement-grid ${project.status === "separating" ? "is-processing" : ""}`}
       aria-label="Song arrangement"
       style={{
         "--arrangement-rows": rowCount,
