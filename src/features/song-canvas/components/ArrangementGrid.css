@@ -41,21 +41,51 @@
   background-repeat: repeat;
 }
 
-/* A continuous, long waveform travels through the full-height loading lane.
-   It is deliberately a visual placeholder only; real clips replace it once
-   the source stems have been validated. */
+/* Ocean-like loading motion: broad, soft water ripples drift through the
+   full-height lane, with a Windows-style shimmer passing over the surface. */
+.arrangement-grid.is-processing .arrangement-track::before,
 .arrangement-grid.is-processing .arrangement-track::after {
   content: "";
   position: absolute;
   inset: 0;
   z-index: 0;
   pointer-events: none;
-  opacity: 0.46;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1200 180' preserveAspectRatio='none'%3E%3Cpath d='M0 90 L12 84 L20 96 L30 72 L38 108 L48 52 L56 124 L66 78 L74 98 L84 64 L92 116 L102 42 L110 138 L120 80 L130 100 L140 68 L150 112 L160 34 L170 146 L180 76 L190 104 L200 58 L210 122 L220 82 L230 98 L240 48 L250 132 L260 72 L270 108 L280 62 L290 118 L300 28 L310 152 L320 78 L330 102 L340 54 L350 126 L360 74 L370 106 L380 44 L390 136 L400 82 L410 98 L420 66 L430 114 L440 38 L450 142 L460 80 L470 100 L480 58 L490 122 L500 72 L510 108 L520 48 L530 132 L540 84 L550 96 L560 60 L570 120 L580 30 L590 150 L600 78 L610 102 L620 52 L630 128 L640 74 L650 106 L660 42 L670 138 L680 82 L690 98 L700 64 L710 116 L720 36 L730 144 L740 80 L750 100 L760 56 L770 124 L780 76 L790 104 L800 46 L810 134 L820 82 L830 98 L840 62 L850 118 L860 32 L870 148 L880 78 L890 102 L900 54 L910 126 L920 72 L930 108 L940 44 L950 136 L960 84 L970 96 L980 60 L990 120 L1000 34 L1010 146 L1020 80 L1030 100 L1040 58 L1050 122 L1060 74 L1070 106 L1080 40 L1090 140 L1100 82 L1110 98 L1120 66 L1130 114 L1140 30 L1150 150 L1160 78 L1170 102 L1180 54 L1190 126 L1200 90' fill='none' stroke='%23ffffff' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
-  background-repeat: repeat-x;
-  background-size: 1200px 100%;
-  background-position: 0 50%;
-  animation: dubpad-loading-wave 5.5s linear infinite;
+}
+
+.arrangement-grid.is-processing .arrangement-track::before {
+  opacity: 0.48;
+  background-image:
+    repeating-radial-gradient(
+      ellipse 125px 68px at 50% 100%,
+      transparent 0 30px,
+      rgba(255, 255, 255, 0.2) 31px 33px,
+      transparent 34px 58px
+    ),
+    repeating-radial-gradient(
+      ellipse 170px 88px at 50% 0%,
+      transparent 0 42px,
+      rgba(255, 255, 255, 0.12) 43px 45px,
+      transparent 46px 76px
+    );
+  background-size: 260px 190px, 340px 230px;
+  background-position: 0 0, 90px 70px;
+  animation: dubpad-ocean-drift 8s linear infinite;
+}
+
+.arrangement-grid.is-processing .arrangement-track::after {
+  opacity: 0.58;
+  background:
+    linear-gradient(
+      112deg,
+      transparent 0%,
+      rgba(255, 255, 255, 0.02) 34%,
+      rgba(255, 255, 255, 0.3) 48%,
+      rgba(255, 255, 255, 0.08) 54%,
+      transparent 70%
+    );
+  background-size: 220% 100%;
+  background-position: 120% 0;
+  animation: dubpad-ocean-shimmer 3.4s ease-in-out infinite;
 }
 
 .arrangement-grid.is-processing .arrangement-track > .arrangement-row {
@@ -63,9 +93,21 @@
   z-index: 1;
 }
 
-@keyframes dubpad-loading-wave {
-  from { background-position-x: 0; }
-  to { background-position-x: -1200px; }
+@keyframes dubpad-ocean-drift {
+  from { background-position: 0 0, 90px 70px; }
+  to { background-position: -260px 95px, 430px -45px; }
+}
+
+@keyframes dubpad-ocean-shimmer {
+  0% { background-position: 120% 0; }
+  100% { background-position: -120% 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .arrangement-grid.is-processing .arrangement-track::before,
+  .arrangement-grid.is-processing .arrangement-track::after {
+    animation: none;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
