@@ -687,8 +687,8 @@
 
 /* Figma: Desktop - Loading (962:123151)
    The four stem lanes keep the editor's existing grid and track headers.
-   Loading placeholders pulse on the same 2.4s loop as the Figma prototype,
-   staggered by 168ms per row. */
+   Loading placeholders use a moving shine with per-row duration and delay,
+   so adjacent lines never animate in lockstep. */
 .arrangement-grid.is-loading-preview {
   min-height: calc(22 * var(--canvas-grid-size));
   overflow: visible;
