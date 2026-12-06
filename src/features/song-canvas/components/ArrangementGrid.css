@@ -701,9 +701,18 @@
   display: block;
   height: calc(var(--canvas-grid-size) - 2px);
   border: 1px solid #1a1a1a;
-  opacity: 0.2;
-  animation: dubpad-loading-pulse 2.4s linear infinite;
-  animation-delay: calc(0ms - var(--loading-delay, 0ms));
+  background-image: linear-gradient(
+    105deg,
+    var(--loading-base, #fffff9) 0%,
+    var(--loading-base, #fffff9) 38%,
+    rgba(255, 255, 255, 0.88) 50%,
+    var(--loading-base, #fffff9) 62%,
+    var(--loading-base, #fffff9) 100%
+  );
+  background-size: 240% 100%;
+  background-position: 100% 0;
+  animation: dubpad-loading-shine var(--loading-duration, 2.4s) ease-in-out infinite;
+  animation-delay: var(--loading-delay, 0s);
   pointer-events: none;
 }
 
@@ -717,41 +726,26 @@
   background-color: #fffff9;
 }
 
-.arrangement-grid.is-loading-preview .arrangement-loading-cell--drums::after,
-.arrangement-grid.is-loading-preview .arrangement-loading-cell--bass::after {
-  content: "";
-  position: absolute;
-  inset: 25% 0;
-  opacity: 0.8;
-  background:
-    repeating-linear-gradient(
-      90deg,
-      transparent 0 3px,
-      currentColor 3px 4px,
-      transparent 4px 7px
-    );
-}
-
 .arrangement-grid.is-loading-preview .arrangement-loading-cell--drums {
-  color: #f1531c;
+  --loading-base: #fff4ee;
+  border-color: #1a1a1a;
 }
 
 .arrangement-grid.is-loading-preview .arrangement-loading-cell--bass {
-  color: #308ce8;
+  --loading-base: #edf5ff;
+  border-color: #1a1a1a;
 }
 
 .arrangement-grid.is-loading-preview .arrangement-loading-cell--other {
   width: 100%;
   border-color: transparent;
-  background: #e663b6;
-  animation-delay: calc(0ms - var(--loading-delay, 0ms) - 864ms);
+  --loading-base: #e663b6;
 }
 
 .arrangement-grid.is-loading-preview .arrangement-loading-cell--vocals {
   width: 100%;
   border-color: transparent;
-  background: #159966;
-  animation-delay: calc(0ms - var(--loading-delay, 0ms) - 1728ms);
+  --loading-base: #159966;
 }
 
 /* The reference shows empty drum rows and bass lanes finishing earlier. */
@@ -785,20 +779,13 @@
   text-align: left;
 }
 
-@keyframes dubpad-loading-pulse {
-  0%, 100% { opacity: 0.35; }
-  12.5% { opacity: 0.4268; }
-  25% { opacity: 0.5; }
-  37.5% { opacity: 0.4268; }
-  50% { opacity: 0.35; }
-  62.5% { opacity: 0.2732; }
-  75% { opacity: 0.2; }
-  87.5% { opacity: 0.2732; }
+@keyframes dubpad-loading-shine {
+  0% { background-position: 100% 0; }
+  100% { background-position: -140% 0; }
 }
-
 @media (prefers-reduced-motion: reduce) {
   .arrangement-grid.is-loading-preview .arrangement-loading-cell {
     animation: none;
-    opacity: 0.35;
+    background-position: 50% 0;
   }
 }
