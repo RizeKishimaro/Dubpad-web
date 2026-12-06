@@ -13,6 +13,47 @@
   margin: 0;
 }
 
+/* Progressive loading keeps the arrangement itself on screen while the
+   full-length stems are being prepared. The lane tint sits behind the
+   transparent grid rows, so the timeline remains crisp. */
+.arrangement-grid.is-processing {
+  min-height: calc(100vh - 146px);
+}
+
+.arrangement-grid.is-processing .arrangement-grid__columns,
+.arrangement-grid.is-processing .arrangement-track {
+  min-height: inherit;
+}
+
+.arrangement-grid.is-processing .arrangement-track {
+  position: relative;
+  background-color: var(--loading-lane-tint);
+  background-image: url("../assets/grid-tile.svg");
+  background-size: 45px 45px;
+  background-repeat: repeat;
+}
+
+.arrangement-grid.is-processing .arrangement-track--drums {
+  --loading-lane-tint: rgba(235, 112, 91, 0.28);
+}
+
+.arrangement-grid.is-processing .arrangement-track--bass {
+  --loading-lane-tint: rgba(87, 133, 220, 0.25);
+}
+
+.arrangement-grid.is-processing .arrangement-track--other {
+  --loading-lane-tint: rgba(225, 116, 166, 0.43);
+}
+
+.arrangement-grid.is-processing .arrangement-track--vocals {
+  --loading-lane-tint: rgba(103, 199, 151, 0.43);
+}
+
+/* Keep the loading canvas clean; validated real clips replace this state. */
+.arrangement-grid.is-processing .arrangement-processing-clip {
+  display: none;
+}
+
 .arrangement-grid__columns {
   display: grid;
   grid-template-columns: repeat(4, var(--track-width));
