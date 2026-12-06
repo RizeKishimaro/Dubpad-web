@@ -64,25 +64,25 @@
 }
 
 .arrangement-grid.is-processing .arrangement-track:nth-child(1) {
-  --loading-sweep-color: #eb705b;
+  --loading-sweep-color: #ffffff;
   --loading-sweep-duration: 3.1s;
   --loading-sweep-delay: -0.4s;
 }
 
 .arrangement-grid.is-processing .arrangement-track:nth-child(2) {
-  --loading-sweep-color: #5785dc;
+  --loading-sweep-color: #ffffff;
   --loading-sweep-duration: 3.8s;
   --loading-sweep-delay: -1.2s;
 }
 
 .arrangement-grid.is-processing .arrangement-track:nth-child(3) {
-  --loading-sweep-color: #e174a6;
+  --loading-sweep-color: #ffffff;
   --loading-sweep-duration: 3.5s;
   --loading-sweep-delay: -0.8s;
 }
 
 .arrangement-grid.is-processing .arrangement-track:nth-child(4) {
-  --loading-sweep-color: #67c797;
+  --loading-sweep-color: #ffffff;
   --loading-sweep-duration: 4.2s;
   --loading-sweep-delay: -1.7s;
 }
