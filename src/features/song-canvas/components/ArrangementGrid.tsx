@@ -555,9 +555,10 @@ function TrackColumn({
               className="arrangement-row"
               key={row}
             >
-              {processing && row === 1 && rowClips.length === 0 && (
+              {processing && rowClips.length === 0 && (
                 <div
-                  className={`arrangement-processing-clip arrangement-processing-clip--${type}`}
+                  className={`arrangement-loading-cell arrangement-loading-cell--${type}`}
+                  data-loading-row={row}
                   aria-label={`${TRACK_LABELS[type]} stem processing`}
                   data-testid={`processing-track-${type}`}
                 >
@@ -687,11 +688,12 @@ export function ArrangementGrid({
   const sectionRowById = new Map(
     orderedSectionIds.map((sectionId, index) => [sectionId, index + 1]),
   );
-  const rowCount = Math.max(1, orderedSectionIds.length);
+  const isLoadingPreview = project.status === "separating" && activeClips.length === 0;
+  const rowCount = isLoadingPreview ? 21 : Math.max(1, orderedSectionIds.length);
 
   return (
     <section
-      className={`arrangement-grid ${project.status === "separating" ? "is-processing" : ""}`}
+      className={`arrangement-grid ${project.status === "separating" ? "is-processing" : ""} ${isLoadingPreview ? "is-loading-preview" : ""}`}
       aria-label="Song arrangement"
       style={{
         "--arrangement-rows": rowCount,
@@ -702,7 +704,7 @@ export function ArrangementGrid({
         aria-hidden="true"
       >
         {Array.from(
-          { length: rowCount },
+          { length: isLoadingPreview ? 23 : rowCount },
           (_, index) => (
             <span key={index}>
               {String(index + 1).padStart(2, "0")}
@@ -734,6 +736,11 @@ export function ArrangementGrid({
           />
         ))}
       </div>
+      {isLoadingPreview && (
+        <div className="arrangement-loading-footer" aria-hidden="true">
+          <span>DUB<br />PAD</span>
+        </div>
+      )}
     </section>
   );
 }
