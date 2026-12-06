@@ -559,7 +559,10 @@ function TrackColumn({
                 <div
                   className={`arrangement-loading-cell arrangement-loading-cell--${type}`}
                   data-loading-row={row}
-                  style={{ "--loading-delay": `${(row - 1) * 168}ms` } as CSSProperties}
+                  style={{
+                    "--loading-delay": `${-((row - 1) * 0.17)}s`,
+                    "--loading-duration": `${2.1 + (row % 5) * 0.23}s`,
+                  } as CSSProperties}
                   aria-label={`${TRACK_LABELS[type]} stem processing`}
                   data-testid={`processing-track-${type}`}
                 >
