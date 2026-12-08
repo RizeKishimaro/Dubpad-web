@@ -73,6 +73,8 @@ class AudioEngine {
   private pausedLocalOffsets = new Map<string, number>();
   private mutedStems = new Set<StemName>();
   private soloedStems = new Set<StemName>();
+  private allTracksMuted = false;
+  private globalArrangementLoop = false;
 
   private mode: PlaybackMode = null;
   /** One frame-anchored clock for the currently loaded split/project group. */
@@ -603,6 +605,21 @@ class AudioEngine {
       node.gain.setTargetAtTime(this.effectiveStemGain(stem), context.currentTime, 0.003);
     }
   }
+
+  setAllTracksMuted(muted: boolean) {
+    this.allTracksMuted = muted;
+    const stems: StemName[] = ["drums", "bass", "other", "vocals"];
+    for (const stem of stems) {
+      if (muted) this.mutedStems.add(stem);
+      else this.mutedStems.delete(stem);
+    }
+    this.refreshStemGains();
+  }
+
+  areAllTracksMuted() { return this.allTracksMuted; }
+
+  setGlobalArrangementLoop(enabled: boolean) { this.globalArrangementLoop = enabled; }
+  isGlobalArrangementLoopEnabled() { return this.globalArrangementLoop; }
 
   setTrackMuted(stem: StemName, muted: boolean) {
     if (muted) this.mutedStems.add(stem);
@@ -1158,6 +1175,11 @@ class AudioEngine {
       publishTransportFrame(
         hasLoopingSource ? audiblePosition : Math.min(audiblePosition, this.duration),
       );
+
+      if (this.mode === "arrangement" && position >= this.duration && this.globalArrangementLoop && this.duration > 0) {
+        this.seek(0);
+        return;
+      }
 
       if (
         this.mode === "arrangement" &&
