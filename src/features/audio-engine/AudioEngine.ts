@@ -284,14 +284,34 @@ class AudioEngine {
       return clock ? clock.sourcePositionFrames / clock.sampleRate : 0;
     }
 
-    const baseLatency = Number.isFinite(context.baseLatency)
-      ? Math.max(0, context.baseLatency)
-      : 0;
-    const outputLatency = Number.isFinite(context.outputLatency)
-      ? Math.max(0, context.outputLatency)
-      : 0;
-    const outputDelay = baseLatency + outputLatency;
-    const elapsed = Math.max(0, context.currentTime - clock.scheduledContextTime - outputDelay);
+    // Prefer the browser's output timestamp: it maps the audio currently
+    // reaching the output device to both AudioContext time and performance time.
+    // This is more accurate than adding baseLatency/outputLatency, which can
+    // be estimates and may not reflect the actual device/output pipeline.
+    const outputTimestamp = context.getOutputTimestamp?.();
+    const hasOutputTimestamp = outputTimestamp &&
+      Number.isFinite(outputTimestamp.contextTime) &&
+      Number.isFinite(outputTimestamp.performanceTime) &&
+      outputTimestamp.performanceTime > 0;
+    let outputContextTime: number;
+
+    if (hasOutputTimestamp) {
+      const elapsedSinceOutputTimestamp = Math.max(
+        0,
+        (performance.now() - outputTimestamp.performanceTime) / 1000,
+      );
+      outputContextTime = outputTimestamp.contextTime + elapsedSinceOutputTimestamp;
+    } else {
+      const baseLatency = Number.isFinite(context.baseLatency)
+        ? Math.max(0, context.baseLatency)
+        : 0;
+      const outputLatency = Number.isFinite(context.outputLatency)
+        ? Math.max(0, context.outputLatency)
+        : 0;
+      outputContextTime = context.currentTime - baseLatency - outputLatency;
+    }
+
+    const elapsed = Math.max(0, outputContextTime - clock.scheduledContextTime);
     let frame = clock.sourcePositionFrames + Math.round(elapsed * clock.sampleRate);
 
     if (clock.loopBoundaries && frame >= clock.loopBoundaries.endFrame) {
