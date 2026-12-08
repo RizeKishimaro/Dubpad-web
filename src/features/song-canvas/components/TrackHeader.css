@@ -462,3 +462,21 @@
   -webkit-mask: none;
   mask: none;
 }
+
+/* React-rendered SVG icons replace raster sprite-sheet images. */
+.track-header__icon > svg {
+  display: block;
+  width: 24px;
+  height: 24px;
+  color: var(--track-color);
+  flex: 0 0 auto;
+}
+
+.track-header__group-buttons button > svg {
+  display: block;
+  width: 16px;
+  height: 16px;
+  color: currentColor;
+  flex: 0 0 auto;
+  pointer-events: none;
+}
