@@ -737,6 +737,68 @@
   background-image: none;
 }
 
+/* A soft, continuous color wash flows down each lane like a waterfall.
+   It is a smooth translucent gradient, not repeated bars, stripes, or pulses.
+   The mask leaves the cream-colored gutters untouched. */
+.arrangement-grid.is-processing .arrangement-grid__columns {
+  position: relative;
+  isolation: isolate;
+}
+
+.arrangement-grid.is-processing .arrangement-grid__columns::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background: linear-gradient(
+    to bottom,
+    rgba(255, 255, 255, 0) 0%,
+    rgba(255, 255, 255, 0.22) 48%,
+    rgba(255, 255, 255, 0) 100%
+  );
+  background-size: 100% 200%;
+  background-position: 0 100%;
+  animation: dubpad-color-waterfall 4.8s ease-in-out infinite;
+  -webkit-mask-image: linear-gradient(
+    to right,
+    #000 0 180px,
+    transparent 180px 225px,
+    #000 225px 405px,
+    transparent 405px 450px,
+    #000 450px 630px,
+    transparent 630px 675px,
+    #000 675px 855px
+  );
+  mask-image: linear-gradient(
+    to right,
+    #000 0 180px,
+    transparent 180px 225px,
+    #000 225px 405px,
+    transparent 405px 450px,
+    #000 450px 630px,
+    transparent 630px 675px,
+    #000 675px 855px
+  );
+}
+
+.arrangement-grid.is-processing .arrangement-track {
+  position: relative;
+  z-index: 1;
+}
+
+@keyframes dubpad-color-waterfall {
+  0% { background-position: 0 100%; }
+  100% { background-position: 0 0%; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .arrangement-grid.is-processing .arrangement-grid__columns::before {
+    animation: none;
+    background-position: 0 50%;
+  }
+}
+
 /* The continuous lane tints replace individual loading cells, removing
    the row-by-row pulse stripes while keeping the normal row layout intact. */
 .arrangement-grid.is-processing .arrangement-loading-cell {
