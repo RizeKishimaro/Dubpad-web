@@ -332,3 +332,56 @@
 .track-header--bass .track-header__name { left: 9px; }
 .track-header--other .track-header__name { left: 5px; }
 .track-header--vocals .track-header__name { left: 2px; }
+
+
+/* Figma header control columns: Mute/Solo, Assign, Master. */
+.track-header__group--mute {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 45px;
+  height: 90px;
+}
+.track-header__group--mute .track-header__group-label {
+  left: 0;
+  width: 45px;
+}
+.track-header__group--mute .track-header__group-buttons {
+  left: 0;
+  display: grid;
+  grid-template-columns: 22.5px 22.5px;
+  gap: 0;
+}
+.track-header__group--assign {
+  position: absolute;
+  top: 0;
+  left: 45px;
+  width: 45px;
+  height: 90px;
+}
+.track-header__group--master {
+  position: absolute;
+  top: 0;
+  left: 90px;
+  width: 45px;
+  height: 90px;
+}
+.track-header__group--assign .track-header__group-buttons,
+.track-header__group--master .track-header__group-buttons {
+  display: grid;
+  grid-template-columns: 22.5px 22.5px;
+  grid-template-rows: 22px 22px;
+  gap: 0;
+}
+.track-header__group-buttons button .ui-glyph {
+  display: block;
+  width: 16px;
+  height: 16px;
+  background-color: currentColor;
+  -webkit-mask: var(--icon) center / contain no-repeat;
+  mask: var(--icon) center / contain no-repeat;
+}
+.track-header__group-buttons button:focus-visible {
+  outline: 2px solid var(--track-color);
+  outline-offset: 1px;
+}
