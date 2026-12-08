@@ -712,3 +712,33 @@
     opacity: 0.35;
   }
 }
+
+/* Loading preview: paint one continuous four-stem background beneath the
+   grid. The 45px inter-track gutters inherit the adjacent lane tint instead
+   of exposing the cream canvas, and the grid tile stays above the tint. */
+.arrangement-grid.is-processing .arrangement-grid__columns {
+  background:
+    url("../assets/grid-tile.svg") 0 0 / 45px 45px repeat,
+    linear-gradient(
+      to right,
+      rgba(235, 112, 91, 0.28) 0,
+      rgba(235, 112, 91, 0.28) 225px,
+      rgba(87, 133, 220, 0.25) 225px,
+      rgba(87, 133, 220, 0.25) 450px,
+      rgba(225, 116, 166, 0.43) 450px,
+      rgba(225, 116, 166, 0.43) 675px,
+      rgba(103, 199, 151, 0.43) 675px,
+      rgba(103, 199, 151, 0.43) 855px
+    );
+}
+
+.arrangement-grid.is-processing .arrangement-track {
+  background: transparent;
+  background-image: none;
+}
+
+/* The lane-wide loading treatment replaces per-row loading tiles. Those
+   individual tiles caused the pulsing horizontal stripes in the drums lane. */
+.arrangement-grid.is-processing .arrangement-loading-cell {
+  display: none;
+}
