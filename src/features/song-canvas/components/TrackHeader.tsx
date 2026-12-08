@@ -72,22 +72,22 @@ export function TrackHeader({ type }: TrackHeaderProps) {
           <div className="track-header__group-label">Assign</div>
           <div className="track-header__group-buttons">
             <ActionButton label={globalLoop ? "Disable global arrangement loop" : "Enable global arrangement loop"}
-              active={globalLoop} onClick={toggleGlobalLoop}><img className="track-header__button-image" src="/icons/Button/Desktop/Loop.png" alt="" /></ActionButton>
-            <ActionButton label="Cut all active clips in half" onClick={cutAll}><img className="track-header__button-image" src="/icons/Button/Desktop/Scissors.png" alt="" /></ActionButton>
-            <ActionButton label="Link tool (select a split clip to link)" ><img className="track-header__button-image" src="/icons/Button/Desktop/Link.png" alt="" /></ActionButton>
+              active={globalLoop} onClick={toggleGlobalLoop}><img className="track-header__button-image" src="/icons/Button/Desktop/split/Loop-1.svg" alt="" /></ActionButton>
+            <ActionButton label="Cut all active clips in half" onClick={cutAll}><img className="track-header__button-image" src="/icons/Button/Desktop/split/Scissors-1.svg" alt="" /></ActionButton>
+            <ActionButton label="Link tool (select a split clip to link)" ><img className="track-header__button-image" src="/icons/Button/Desktop/split/Link-1.svg" alt="" /></ActionButton>
           </div>
         </div>
         <div className="track-header__group track-header__group--master">
           <div className="track-header__group-label">Master</div>
           <div className="track-header__group-buttons">
             <ActionButton label={allMuted ? "Unmute all tracks" : "Mute all tracks"} active={allMuted} onClick={toggleAllMute}>
-              <img className="track-header__button-image" src="/icons/Button/Desktop/Volume.png" alt="" />
+              <img className="track-header__button-image" src="/icons/Button/Desktop/split/Volume-1.svg" alt="" />
             </ActionButton>
             <ActionButton label="Master filter icon (visual only)">
-              <img className="track-header__button-image" src="/icons/Button/Desktop/Filter.png" alt="" />
+              <img className="track-header__button-image" src="/icons/Button/Desktop/split/Filter-1.svg" alt="" />
             </ActionButton>
             <ActionButton label="Master export icon (visual only)">
-              <img className="track-header__button-image" src="/icons/Button/Desktop/Export.png" alt="" />
+              <img className="track-header__button-image" src="/icons/Button/Desktop/split/Export-1.svg" alt="" />
             </ActionButton>
           </div>
         </div>
