@@ -737,69 +737,64 @@
   background-image: none;
 }
 
-/* Subtle cloud-like color wash drifting down the four lanes.
-   A broad, blurred mist gently lightens the lane colors without a hard
-   progress-bar edge or bright specular shine. The mask preserves gutters. */
-.arrangement-grid.is-processing .arrangement-grid__columns {
-  position: relative;
+/* Each timeline row gets its own soft color-cloud pass. The stronger
+   translucent glow is staggered row-by-row, so the lanes feel alive rather
+   than showing one large synchronized sweep across the whole canvas. */
+.arrangement-grid.is-processing .arrangement-row {
   isolation: isolate;
+  overflow: hidden;
 }
 
-.arrangement-grid.is-processing .arrangement-grid__columns::before {
+.arrangement-grid.is-processing .arrangement-row::before {
   content: "";
   position: absolute;
-  z-index: 2;
+  z-index: 0;
   top: -55%;
-  left: 0;
-  width: 100%;
-  height: 58%;
+  left: -18%;
+  width: 136%;
+  height: 210%;
   pointer-events: none;
-  opacity: 0.52;
-  filter: blur(24px);
+  opacity: 0;
+  filter: blur(13px);
   background: radial-gradient(
-    ellipse 72% 48% at 50% 50%,
-    rgba(255, 255, 255, 0.30) 0%,
-    rgba(255, 255, 255, 0.18) 38%,
-    rgba(255, 255, 255, 0.07) 62%,
+    ellipse 58% 44% at 50% 50%,
+    rgba(255, 255, 255, 0.52) 0%,
+    rgba(255, 255, 255, 0.34) 38%,
+    rgba(255, 255, 255, 0.13) 68%,
     transparent 100%
   );
-  animation: dubpad-loading-cloud 5.2s ease-in-out infinite;
-  -webkit-mask-image: linear-gradient(
-    to right,
-    #000 0 180px,
-    transparent 180px 225px,
-    #000 225px 405px,
-    transparent 405px 450px,
-    #000 450px 630px,
-    transparent 630px 675px,
-    #000 675px 855px
-  );
-  mask-image: linear-gradient(
-    to right,
-    #000 0 180px,
-    transparent 180px 225px,
-    #000 225px 405px,
-    transparent 405px 450px,
-    #000 450px 630px,
-    transparent 630px 675px,
-    #000 675px 855px
-  );
+  animation: dubpad-row-cloud-flow 2.9s ease-in-out infinite;
+  animation-delay: var(--row-flow-delay, 0s);
 }
 
-.arrangement-grid.is-processing .arrangement-track {
+.arrangement-grid.is-processing .arrangement-row > * {
   position: relative;
   z-index: 1;
 }
 
-@keyframes dubpad-loading-cloud {
-  0% { transform: translateY(0); }
-  100% { transform: translateY(270%); }
+@keyframes dubpad-row-cloud-flow {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, -28%, 0) scale(0.92);
+  }
+  28% {
+    opacity: 0.9;
+  }
+  55% {
+    opacity: 0.72;
+    transform: translate3d(0, 0, 0) scale(1.08);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(0, 32%, 0) scale(0.96);
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .arrangement-grid.is-processing .arrangement-grid__columns::before {
+  .arrangement-grid.is-processing .arrangement-row::before {
     animation: none;
-    top: 22%;
+    opacity: 0.32;
+    transform: none;
   }
 }
 
