@@ -260,6 +260,31 @@ export function linkClips(clipId: string): boolean {
   return true;
 }
 
+/** Split every currently active clip at its midpoint in one store update. */
+export function splitAllActiveClips(): number {
+  const originals = Object.values(state.clips).filter((clip) => clip.active);
+  if (!originals.length) return 0;
+  const clips = { ...state.clips };
+  let splitCount = 0;
+  for (const original of originals) {
+    const sampleLength = original.sourceEndSample - original.sourceStartSample;
+    if (sampleLength < 2) continue;
+    const middleSample = original.sourceStartSample + Math.floor(sampleLength / 2);
+    const timeRatio = (middleSample - original.sourceStartSample) / sampleLength;
+    const middleTime = original.startTime + (original.endTime - original.startTime) * timeRatio;
+    const splitId = `${original.id}:split:${original.splitDepth + 1}:${middleSample}`;
+    const leftId = `${splitId}:left`;
+    const rightId = `${splitId}:right`;
+    if (clips[leftId] || clips[rightId]) continue;
+    clips[original.id] = { ...original, active: false, childClipIds: [leftId, rightId] };
+    clips[leftId] = { ...original, id: leftId, sourceEndSample: middleSample, endTime: middleTime, parentClipId: original.id, childClipIds: [], splitDepth: original.splitDepth + 1, active: true };
+    clips[rightId] = { ...original, id: rightId, sourceStartSample: middleSample, startTime: middleTime, parentClipId: original.id, childClipIds: [], splitDepth: original.splitDepth + 1, active: true };
+    splitCount++;
+  }
+  if (splitCount) updateState({ clips, selectedClipId: null });
+  return splitCount;
+}
+
 export function setClipLoop(
   clipId: string,
   enabled: boolean,
