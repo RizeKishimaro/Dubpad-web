@@ -429,3 +429,16 @@
   min-width: 20px;
   min-height: 20px;
 }
+
+
+/* Preserve the authored colours and details in the original custom SVGs. */
+.track-header__icon .track-header__glyph {
+  display: block;
+  width: 24px;
+  height: 24px;
+  object-fit: contain;
+  filter: none !important;
+  background: none;
+  -webkit-mask: none;
+  mask: none;
+}
