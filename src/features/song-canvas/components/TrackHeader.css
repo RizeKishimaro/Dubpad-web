@@ -442,3 +442,23 @@
   -webkit-mask: none;
   mask: none;
 }
+
+
+/* The sprite frames are exposed as individual SVG viewports. */
+.track-header__button-image {
+  display: block;
+  width: 20px;
+  height: 26px;
+  object-fit: contain;
+  pointer-events: none;
+}
+.track-header__icon .track-header__glyph {
+  display: block;
+  width: 24px;
+  height: 24px;
+  object-fit: contain;
+  filter: none;
+  background: none;
+  -webkit-mask: none;
+  mask: none;
+}
