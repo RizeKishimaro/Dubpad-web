@@ -554,6 +554,9 @@ function TrackColumn({
             <div
               className="arrangement-row"
               key={row}
+              style={{
+                "--row-flow-delay": `${(row - 1) * 0.31}s`,
+              } as CSSProperties}
             >
               {processing && rowCount === 21 && rowClips.length === 0 && (
                 <div
