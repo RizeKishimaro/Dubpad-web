@@ -737,9 +737,9 @@
   background-image: none;
 }
 
-/* Windows-style indeterminate progress sheen: one broad glossy band
-   sweeps from the top to the bottom of every colored lane. No repeated
-   bars, diagonal patterns, or pulsing rows. Gutters remain untouched. */
+/* Subtle cloud-like color wash drifting down the four lanes.
+   A broad, blurred mist gently lightens the lane colors without a hard
+   progress-bar edge or bright specular shine. The mask preserves gutters. */
 .arrangement-grid.is-processing .arrangement-grid__columns {
   position: relative;
   isolation: isolate;
@@ -749,23 +749,21 @@
   content: "";
   position: absolute;
   z-index: 2;
-  top: -42%;
+  top: -55%;
   left: 0;
   width: 100%;
-  height: 42%;
+  height: 58%;
   pointer-events: none;
-  mix-blend-mode: screen;
-  background: linear-gradient(
-    to bottom,
-    transparent 0%,
-    rgba(255, 255, 255, 0.10) 24%,
-    rgba(255, 255, 255, 0.34) 43%,
-    rgba(255, 255, 255, 0.62) 50%,
-    rgba(255, 255, 255, 0.34) 57%,
-    rgba(255, 255, 255, 0.10) 76%,
+  opacity: 0.52;
+  filter: blur(24px);
+  background: radial-gradient(
+    ellipse 72% 48% at 50% 50%,
+    rgba(255, 255, 255, 0.30) 0%,
+    rgba(255, 255, 255, 0.18) 38%,
+    rgba(255, 255, 255, 0.07) 62%,
     transparent 100%
   );
-  animation: dubpad-windows-loading-sheen 2.2s ease-in-out infinite;
+  animation: dubpad-loading-cloud 5.2s ease-in-out infinite;
   -webkit-mask-image: linear-gradient(
     to right,
     #000 0 180px,
@@ -793,15 +791,15 @@
   z-index: 1;
 }
 
-@keyframes dubpad-windows-loading-sheen {
-  from { transform: translateY(0); }
-  to { transform: translateY(340%); }
+@keyframes dubpad-loading-cloud {
+  0% { transform: translateY(0); }
+  100% { transform: translateY(270%); }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .arrangement-grid.is-processing .arrangement-grid__columns::before {
     animation: none;
-    top: 30%;
+    top: 22%;
   }
 }
 
