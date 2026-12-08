@@ -630,38 +630,12 @@
   left: 0;
   display: block;
   height: calc(var(--canvas-grid-size) - 2px);
-  overflow: hidden;
   border: 1px solid #1a1a1a;
   background: var(--loading-base, #fffff9);
-  opacity: 1;
-  animation: none;
-  pointer-events: none;
-}
-
-/* Six discrete waterfall segments: three white followed by blue, pink and
-   green. The tall strip travels downward through each processing lane. */
-.arrangement-grid.is-loading-preview .arrangement-loading-cell::before {
-  content: "";
-  position: absolute;
-  inset: -200% 0 0;
-  background: linear-gradient(
-    to bottom,
-    #ffffff 0 8%,
-    transparent 8% 16.66%,
-    #ffffff 16.66% 24.66%,
-    transparent 24.66% 33.33%,
-    #ffffff 33.33% 41.33%,
-    transparent 41.33% 50%,
-    #3478f6 50% 58%,
-    transparent 58% 66.66%,
-    #ed5aa8 66.66% 74.66%,
-    transparent 74.66% 83.33%,
-    #20a875 83.33% 91.33%,
-    transparent 91.33% 100%
-  );
-  animation: dubpad-waterfall-flow 2.1s linear infinite;
+  opacity: 0.2;
+  animation: dubpad-loading-opacity 2.4s linear infinite;
   animation-delay: var(--loading-delay, 0s);
-  will-change: transform;
+  pointer-events: none;
 }
 
 .arrangement-grid.is-loading-preview .arrangement-loading-cell > span {
@@ -731,19 +705,10 @@
   50% { opacity: 0.5; }
 }
 
-@keyframes dubpad-waterfall-flow {
-  from { transform: translate3d(0, 0, 0); }
-  to { transform: translate3d(0, 66.666%, 0); }
-}
 
 @media (prefers-reduced-motion: reduce) {
   .arrangement-grid.is-loading-preview .arrangement-loading-cell {
     animation: none;
-    opacity: 1;
-  }
-
-  .arrangement-grid.is-loading-preview .arrangement-loading-cell::before {
-    animation: none;
-    transform: translate3d(0, 33.333%, 0);
+    opacity: 0.35;
   }
 }
