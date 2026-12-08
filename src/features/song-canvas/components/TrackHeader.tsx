@@ -9,16 +9,44 @@ import "./TrackHeader.css";
 export type TrackType = "drums" | "bass" | "vocals" | "other";
 interface TrackHeaderProps { type: TrackType; }
 
+type IconName = "loop" | "scissors" | "link" | "volume" | "filter" | "export";
+
+function Icon({ name }: { name: IconName }) {
+  const common = {
+    width: 16,
+    height: 16,
+    viewBox: "0 0 24 24",
+    fill: "none",
+    stroke: "currentColor",
+    strokeWidth: 1.8,
+    strokeLinecap: "round" as const,
+    strokeLinejoin: "round" as const,
+    "aria-hidden": true as const,
+    focusable: false as const,
+  };
+
+  switch (name) {
+    case "loop":
+      return <svg {...common}><path d="m17 2 4 4-4 4" /><path d="M3 11V9a3 3 0 0 1 3-3h15M7 22l-4-4 4-4" /><path d="M21 13v2a3 3 0 0 1-3 3H3" /></svg>;
+    case "scissors":
+      return <svg {...common}><circle cx="6" cy="6" r="3" /><circle cx="6" cy="18" r="3" /><path d="m8.1 8.1 12.8 12.8M14 6l-3.5 3.5M8.1 15.9 20 4" /></svg>;
+    case "link":
+      return <svg {...common}><path d="M10 13a5 5 0 0 0 7.1 0l3-3A5 5 0 0 0 13 2.9l-1.7 1.7" /><path d="M14 11a5 5 0 0 0-7.1 0l-3 3A5 5 0 0 0 11 21.1l1.7-1.7" /></svg>;
+    case "volume":
+      return <svg {...common}><path d="M11 5 6 9H3v6h3l5 4z" /><path d="M15.5 8.5a5 5 0 0 1 0 7m3-10a9 9 0 0 1 0 13" /></svg>;
+    case "filter":
+      return <svg {...common}><path d="M4 5h16l-6.5 7.5V19l-3 1v-7.5z" /></svg>;
+    case "export":
+      return <svg {...common}><path d="M12 3v12m-5-5 5 5 5-5" /><path d="M5 17v4h14v-4" /></svg>;
+  }
+}
+
 const tracks = {
   drums: { label: "DRUMS", icon: "/icons/icon-drums.svg", color: "#f0441e" },
   bass: { label: "BASS", icon: "/icons/icon-bass.svg", color: "#2850df" },
   vocals: { label: "VOCALS", icon: "/icons/icon-vocals.svg", color: "#159966" },
   other: { label: "OTHER", icon: "/icons/icon-other.svg", color: "#ed4385" },
 } satisfies Record<TrackType, { label: string; icon: string; color: string }>;
-
-function Icon({ src }: { src: string }) {
-  return <span className="ui-glyph" style={{ "--icon": `url(${src})` } as React.CSSProperties} aria-hidden="true" />;
-}
 
 function ActionButton({ label, active = false, onClick, children }: {
   label: string; active?: boolean; onClick?: () => void; children: React.ReactNode;
@@ -52,8 +80,7 @@ export function TrackHeader({ type }: TrackHeaderProps) {
   return (
     <header className={`track-header track-header--${type}`} style={{ "--track-color": track.color } as React.CSSProperties}>
       <div className="track-header__identity">
-        <div className="track-header__icon"><img className="track-header__glyph"
-          src={track.icon} alt="" /></div>
+        <div className="track-header__icon"><img className="track-header__glyph" src={track.icon} alt="" /></div>
         <span className="track-header__name">{track.label}</span>
       </div>
       <div className="track-header__control-panel">
@@ -72,23 +99,19 @@ export function TrackHeader({ type }: TrackHeaderProps) {
           <div className="track-header__group-label">Assign</div>
           <div className="track-header__group-buttons">
             <ActionButton label={globalLoop ? "Disable global arrangement loop" : "Enable global arrangement loop"}
-              active={globalLoop} onClick={toggleGlobalLoop}><img className="track-header__button-image" src="/icons/Button/Desktop/Loop.png" alt="" /></ActionButton>
-            <ActionButton label="Cut all active clips in half" onClick={cutAll}><img className="track-header__button-image" src="/icons/Button/Desktop/Scissors.png" alt="" /></ActionButton>
-            <ActionButton label="Link tool (select a split clip to link)" ><img className="track-header__button-image" src="/icons/Button/Desktop/Link.png" alt="" /></ActionButton>
+              active={globalLoop} onClick={toggleGlobalLoop}><Icon name="loop" /></ActionButton>
+            <ActionButton label="Cut all active clips in half" onClick={cutAll}><Icon name="scissors" /></ActionButton>
+            <ActionButton label="Link tool (select a split clip to link)"><Icon name="link" /></ActionButton>
           </div>
         </div>
         <div className="track-header__group track-header__group--master">
           <div className="track-header__group-label">Master</div>
           <div className="track-header__group-buttons">
             <ActionButton label={allMuted ? "Unmute all tracks" : "Mute all tracks"} active={allMuted} onClick={toggleAllMute}>
-              <img className="track-header__button-image" src="/icons/Button/Desktop/Volume.png" alt="" />
+              <Icon name="volume" />
             </ActionButton>
-            <ActionButton label="Master filter icon (visual only)">
-              <img className="track-header__button-image" src="/icons/Button/Desktop/Filter.png" alt="" />
-            </ActionButton>
-            <ActionButton label="Master export icon (visual only)">
-              <img className="track-header__button-image" src="/icons/Button/Desktop/Export.png" alt="" />
-            </ActionButton>
+            <ActionButton label="Master filter icon (visual only)"><Icon name="filter" /></ActionButton>
+            <ActionButton label="Master export icon (visual only)"><Icon name="export" /></ActionButton>
           </div>
         </div>
       </div>
