@@ -416,6 +416,15 @@
   pointer-events: none;
 }
 
+.track-header__icon .track-header__glyph {
+  width: 24px;
+  height: 24px;
+  background: none;
+  -webkit-mask: none;
+  mask: none;
+  object-fit: contain;
+}
+
 .track-header__group-buttons button {
   min-width: 20px;
   min-height: 20px;
