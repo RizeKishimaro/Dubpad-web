@@ -10,10 +10,10 @@ export type TrackType = "drums" | "bass" | "vocals" | "other";
 interface TrackHeaderProps { type: TrackType; }
 
 const tracks = {
-  drums: { label: "DRUMS", icon: "/icons/figma/icon-drums.svg", color: "#f0441e" },
-  bass: { label: "BASS", icon: "/icons/figma/icon-bass.svg", color: "#2850df" },
-  vocals: { label: "VOCALS", icon: "/icons/figma/icon-vocals.svg", color: "#159966" },
-  other: { label: "OTHER", icon: "/icons/figma/icon-other.svg", color: "#ed4385" },
+  drums: { label: "DRUMS", icon: "/icons/icon-drums.svg", color: "#f0441e" },
+  bass: { label: "BASS", icon: "/icons/icon-bass.svg", color: "#2850df" },
+  vocals: { label: "VOCALS", icon: "/icons/icon-vocals.svg", color: "#159966" },
+  other: { label: "OTHER", icon: "/icons/icon-other.svg", color: "#ed4385" },
 } satisfies Record<TrackType, { label: string; icon: string; color: string }>;
 
 function Icon({ src }: { src: string }) {
@@ -72,9 +72,9 @@ export function TrackHeader({ type }: TrackHeaderProps) {
           <div className="track-header__group-label">Assign</div>
           <div className="track-header__group-buttons">
             <ActionButton label={globalLoop ? "Disable global arrangement loop" : "Enable global arrangement loop"}
-              active={globalLoop} onClick={toggleGlobalLoop}><Icon src="/icons/figma/btn-loop.svg" /></ActionButton>
-            <ActionButton label="Cut all active clips in half" onClick={cutAll}><Icon src="/icons/figma/btn-scissors.svg" /></ActionButton>
-            <ActionButton label="Link tool (select a split clip to link)" ><Icon src="/icons/figma/btn-link.svg" /></ActionButton>
+              active={globalLoop} onClick={toggleGlobalLoop}><img className="track-header__button-image" src="/icons/Button/Desktop/Loop.png" alt="" /></ActionButton>
+            <ActionButton label="Cut all active clips in half" onClick={cutAll}><img className="track-header__button-image" src="/icons/Button/Desktop/Scissors.png" alt="" /></ActionButton>
+            <ActionButton label="Link tool (select a split clip to link)" ><img className="track-header__button-image" src="/icons/Button/Desktop/Link.png" alt="" /></ActionButton>
           </div>
         </div>
         <div className="track-header__group track-header__group--master">
