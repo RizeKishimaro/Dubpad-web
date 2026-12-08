@@ -81,12 +81,14 @@ export function TrackHeader({ type }: TrackHeaderProps) {
           <div className="track-header__group-label">Master</div>
           <div className="track-header__group-buttons">
             <ActionButton label={allMuted ? "Unmute all tracks" : "Mute all tracks"} active={allMuted} onClick={toggleAllMute}>
-              <svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M3 8h3l4-3v10l-4-3H3z" />{allMuted ? <path d="m13 7 4 6m0-6-4 6" /> : <path d="M13 7a4 4 0 0 1 0 6M15 4a8 8 0 0 1 0 12" />}
-              </svg>
+              <img className="track-header__button-image" src="/icons/Button/Desktop/Volume.png" alt="" />
             </ActionButton>
-            <ActionButton label="Master monitor icon (visual only)"><span aria-hidden="true">◉</span></ActionButton>
-            <ActionButton label="Export icon (visual only)"><span aria-hidden="true">⇩</span></ActionButton>
+            <ActionButton label="Master filter icon (visual only)">
+              <img className="track-header__button-image" src="/icons/Button/Desktop/Filter.png" alt="" />
+            </ActionButton>
+            <ActionButton label="Master export icon (visual only)">
+              <img className="track-header__button-image" src="/icons/Button/Desktop/Export.png" alt="" />
+            </ActionButton>
           </div>
         </div>
       </div>
