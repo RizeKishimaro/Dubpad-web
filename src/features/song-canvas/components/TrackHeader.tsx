@@ -9,9 +9,7 @@ import "./TrackHeader.css";
 export type TrackType = "drums" | "bass" | "vocals" | "other";
 interface TrackHeaderProps { type: TrackType; }
 
-type IconName =
-  | "drums" | "bass" | "vocals" | "other"
-  | "loop" | "scissors" | "link" | "volume" | "filter" | "export";
+type IconName = "loop" | "scissors" | "link" | "volume" | "filter" | "export";
 
 function Icon({ name }: { name: IconName }) {
   const common = {
@@ -28,14 +26,6 @@ function Icon({ name }: { name: IconName }) {
   };
 
   switch (name) {
-    case "drums":
-      return <svg {...common}><ellipse cx="12" cy="7" rx="8" ry="3" /><path d="M4 7v9c0 1.7 3.6 3 8 3s8-1.3 8-3V7M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3" /><path d="m8 4 2 2m6-2-2 2" /></svg>;
-    case "bass":
-      return <svg {...common}><path d="M4 18c3-6 5-6 8 0s5 6 8 0" /><path d="M4 12c3-6 5-6 8 0s5 6 8 0M4 6c3-6 5-6 8 0s5 6 8 0" /></svg>;
-    case "vocals":
-      return <svg {...common}><rect x="9" y="3" width="6" height="12" rx="3" /><path d="M5 11a7 7 0 0 0 14 0M12 18v3m-4 0h8" /></svg>;
-    case "other":
-      return <svg {...common}><path d="M3 12c2.2-5 4.4-5 6.6 0s4.4 5 6.6 0 4.4-5 5.8 0" /><path d="M3 18c2.2-5 4.4-5 6.6 0s4.4 5 6.6 0 4.4-5 5.8 0" /></svg>;
     case "loop":
       return <svg {...common}><path d="m17 2 4 4-4 4" /><path d="M3 11V9a3 3 0 0 1 3-3h15M7 22l-4-4 4-4" /><path d="M21 13v2a3 3 0 0 1-3 3H3" /></svg>;
     case "scissors":
@@ -52,11 +42,11 @@ function Icon({ name }: { name: IconName }) {
 }
 
 const tracks = {
-  drums: { label: "DRUMS", icon: "drums", color: "#f0441e" },
-  bass: { label: "BASS", icon: "bass", color: "#2850df" },
-  vocals: { label: "VOCALS", icon: "vocals", color: "#159966" },
-  other: { label: "OTHER", icon: "other", color: "#ed4385" },
-} satisfies Record<TrackType, { label: string; icon: IconName; color: string }>;
+  drums: { label: "DRUMS", icon: "/icons/icon-drums.svg", color: "#f0441e" },
+  bass: { label: "BASS", icon: "/icons/icon-bass.svg", color: "#2850df" },
+  vocals: { label: "VOCALS", icon: "/icons/icon-vocals.svg", color: "#159966" },
+  other: { label: "OTHER", icon: "/icons/icon-other.svg", color: "#ed4385" },
+} satisfies Record<TrackType, { label: string; icon: string; color: string }>;
 
 function ActionButton({ label, active = false, onClick, children }: {
   label: string; active?: boolean; onClick?: () => void; children: React.ReactNode;
@@ -90,7 +80,7 @@ export function TrackHeader({ type }: TrackHeaderProps) {
   return (
     <header className={`track-header track-header--${type}`} style={{ "--track-color": track.color } as React.CSSProperties}>
       <div className="track-header__identity">
-        <div className="track-header__icon"><Icon name={track.icon} /></div>
+        <div className="track-header__icon"><img className="track-header__glyph" src={track.icon} alt="" /></div>
         <span className="track-header__name">{track.label}</span>
       </div>
       <div className="track-header__control-panel">
