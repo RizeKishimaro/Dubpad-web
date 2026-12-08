@@ -737,9 +737,9 @@
   background-image: none;
 }
 
-/* A visible glossy waterfall travels down each colored lane.
-   The wide soft glow and narrow specular highlight move together as one
-   continuous sheen. The lane mask keeps the cream gutters completely clear. */
+/* Windows-style indeterminate progress sheen: one broad glossy band
+   sweeps from the top to the bottom of every colored lane. No repeated
+   bars, diagonal patterns, or pulsing rows. Gutters remain untouched. */
 .arrangement-grid.is-processing .arrangement-grid__columns {
   position: relative;
   isolation: isolate;
@@ -748,32 +748,24 @@
 .arrangement-grid.is-processing .arrangement-grid__columns::before {
   content: "";
   position: absolute;
-  inset: 0;
   z-index: 2;
+  top: -42%;
+  left: 0;
+  width: 100%;
+  height: 42%;
   pointer-events: none;
   mix-blend-mode: screen;
-  background:
-    linear-gradient(
-      112deg,
-      transparent 0%,
-      rgba(255, 255, 255, 0.04) 34%,
-      rgba(255, 255, 255, 0.62) 48%,
-      rgba(255, 255, 255, 0.78) 50%,
-      rgba(255, 255, 255, 0.38) 53%,
-      transparent 68%
-    ),
-    linear-gradient(
-      to bottom,
-      transparent 0%,
-      rgba(255, 255, 255, 0.30) 42%,
-      rgba(255, 255, 255, 0.48) 50%,
-      rgba(255, 255, 255, 0.30) 58%,
-      transparent 100%
-    );
-  background-size: 100% 58%, 100% 58%;
-  background-position: 0 150%, 0 150%;
-  background-repeat: no-repeat;
-  animation: dubpad-color-waterfall 3.2s linear infinite;
+  background: linear-gradient(
+    to bottom,
+    transparent 0%,
+    rgba(255, 255, 255, 0.10) 24%,
+    rgba(255, 255, 255, 0.34) 43%,
+    rgba(255, 255, 255, 0.62) 50%,
+    rgba(255, 255, 255, 0.34) 57%,
+    rgba(255, 255, 255, 0.10) 76%,
+    transparent 100%
+  );
+  animation: dubpad-windows-loading-sheen 2.2s ease-in-out infinite;
   -webkit-mask-image: linear-gradient(
     to right,
     #000 0 180px,
@@ -801,15 +793,15 @@
   z-index: 1;
 }
 
-@keyframes dubpad-color-waterfall {
-  from { background-position: 0 150%, 0 150%; }
-  to { background-position: 0 -100%, 0 -100%; }
+@keyframes dubpad-windows-loading-sheen {
+  from { transform: translateY(0); }
+  to { transform: translateY(340%); }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .arrangement-grid.is-processing .arrangement-grid__columns::before {
     animation: none;
-    background-position: 0 50%, 0 50%;
+    top: 30%;
   }
 }
 
