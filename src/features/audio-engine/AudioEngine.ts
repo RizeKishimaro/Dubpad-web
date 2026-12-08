@@ -204,7 +204,8 @@ class AudioEngine {
       schedulingClipIds: [...this.schedulingClipIds],
       pausedClipOffsets: Object.fromEntries(this.pausedLocalOffsets),
       clipPlaybackGenerations: Object.fromEntries(this.clipPlaybackGenerations),
-      pendingRemoteLoads: this.remoteBufferLoads.size,      activeRemoteLoads: this.activeRemoteLoads,
+      pendingRemoteLoads: this.remoteBufferLoads.size,
+      activeRemoteLoads: this.activeRemoteLoads,
       waitingRemoteLoads: this.remoteLoadWaiters.length,
       activeSources: [...this.sourceMixNodes].map(([clipId, source]) => ({
         clipId,
@@ -272,11 +273,8 @@ class AudioEngine {
 
   /**
    * Position currently reaching the output device, for visual transport only.
-   *
    * AudioContext.currentTime is the render clock, not the moment samples become
-   * audible at the speakers. Account for the browser-reported render/output
-   * latency here; keep getPosition()/getPositionAtContextTime() unadjusted for
-   * source scheduling, seeking, and frame mapping.
+   * audible at the speakers. Keep scheduling and source mapping on getPosition().
    */
   private getAudiblePosition(): number {
     const clock = this.groupClock;
@@ -436,7 +434,8 @@ class AudioEngine {
       this.activeRemoteLoads++;
     } else {
       await new Promise<void>((resolve) => this.remoteLoadWaiters.push(resolve));
-    }    let released = false;
+    }
+    let released = false;
     return () => {
       if (released) return;
       released = true;
@@ -635,7 +634,8 @@ class AudioEngine {
   }
 
   private scheduleClip(
-    clip: AudioClip,    timelinePosition: number,
+    clip: AudioClip,
+    timelinePosition: number,
     startAt: number,
     generation: number,
     scheduleMode: "timeline" | "clip-local" = "timeline",
@@ -834,7 +834,8 @@ class AudioEngine {
       diagnosticSilence.gain.value = 0;
       mixNode.connect(diagnosticAnalyser);
       diagnosticAnalyser.connect(diagnosticSilence);
-      diagnosticSilence.connect(context.destination);    }
+      diagnosticSilence.connect(context.destination);
+    }
 
     const scheduledTime = startAt + scheduleDelay;
     const timelinePositionAtStart = timelinePosition + scheduleDelay;
@@ -1033,7 +1034,8 @@ class AudioEngine {
         this.sourceMixNodes.delete(clip.id);
         this.sourceSchedules.delete(clip.id);
         this.localPlaybackClipIds.delete(clip.id);
-        this.pausedLocalOffsets.delete(clip.id);        this.activeClipIds.delete(clip.id);
+        this.pausedLocalOffsets.delete(clip.id);
+        this.activeClipIds.delete(clip.id);
         if (this.sources.size === 0 && this.mode === "arrangement" && this.hasNearFutureActiveClip()) {
           this.freezeGroupClock();
           this.waitingForAudio = true;
@@ -1235,7 +1237,8 @@ class AudioEngine {
 
       // One snapshot for the entire section group: never let each stem use
       // its own fetch-completion time as a new timeline origin.
-      const context = getAudioContext();      const sharedStartAt = Math.max(
+      const context = getAudioContext();
+      const sharedStartAt = Math.max(
         requestedStartAt ?? 0,
         context.currentTime + 0.05,
       );
@@ -1434,7 +1437,8 @@ class AudioEngine {
         targetTimelinePosition: targetPosition,
         scheduleMode,
         clipStartTime: clip.startTime,
-        clipEndTime: clip.endTime,      });
+        clipEndTime: clip.endTime,
+      });
     }
 
     // A new clip joins the existing global timeline.
@@ -1633,7 +1637,8 @@ class AudioEngine {
 
     if (this.sources.size > 0 || this.mode === "arrangement") {
       this.startClock();
-    }  }
+    }
+  }
 
   /** Seek the shared transport and reschedule every active clip together. */
   seek(position: number) {
