@@ -594,7 +594,7 @@ class AudioEngine {
   }
 
   private effectiveStemGain(stem: StemName): number {
-    if (this.mutedStems.has(stem)) return 0;
+    if (this.allTracksMuted || this.mutedStems.has(stem)) return 0;
     if (this.soloedStems.size > 0 && !this.soloedStems.has(stem)) return 0;
     return 1;
   }
@@ -608,11 +608,6 @@ class AudioEngine {
 
   setAllTracksMuted(muted: boolean) {
     this.allTracksMuted = muted;
-    const stems: StemName[] = ["drums", "bass", "other", "vocals"];
-    for (const stem of stems) {
-      if (muted) this.mutedStems.add(stem);
-      else this.mutedStems.delete(stem);
-    }
     this.refreshStemGains();
   }
 
