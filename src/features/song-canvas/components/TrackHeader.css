@@ -334,45 +334,70 @@
 .track-header--vocals .track-header__name { left: 2px; }
 
 
-/* Figma header control columns: Mute/Solo, Assign, Master. */
-.track-header__group--mute {
-  position: absolute;
-  top: 0;
+/* Keep the header geometry on the same 45px grid as the arrangement.
+   Identity occupies column 1; the three control groups occupy columns 2–4.
+   Each group is 45px wide with a 44px label row and two 22px action rows. */
+.track-header {
+  width: 180px;
+  height: 90px;
+  overflow: visible;
+}
+
+.track-header__identity {
   left: 0;
   width: 45px;
   height: 90px;
 }
-.track-header__group--mute .track-header__group-label {
-  left: 0;
-  width: 45px;
+
+.track-header__control-panel {
+  left: 45px;
+  top: 0;
+  display: grid;
+  grid-template-columns: repeat(3, 45px);
+  width: 135px;
+  height: 88px;
 }
-.track-header__group--mute .track-header__group-buttons {
-  left: 0;
+
+.track-header__group {
+  position: relative;
   display: grid;
   grid-template-columns: 22.5px 22.5px;
-  gap: 0;
-}
-.track-header__group--assign {
-  position: absolute;
-  top: 0;
-  left: 45px;
+  grid-template-rows: 44px 22px 22px;
   width: 45px;
-  height: 90px;
+  height: 88px;
 }
+
+.track-header__group--mute,
+.track-header__group--assign,
 .track-header__group--master {
-  position: absolute;
-  top: 0;
-  left: 90px;
+  position: relative;
+  inset: auto;
+  display: grid;
   width: 45px;
-  height: 90px;
+  height: 88px;
 }
-.track-header__group--assign .track-header__group-buttons,
-.track-header__group--master .track-header__group-buttons {
+
+.track-header__group-label {
+  position: static;
+  grid-column: 1 / 3;
+  grid-row: 1;
+  width: 45px;
+  height: 44px;
+}
+
+.track-header__group-buttons,
+.track-header__group--mute .track-header__group-buttons {
+  position: static;
+  grid-column: 1 / 3;
+  grid-row: 2 / 4;
   display: grid;
   grid-template-columns: 22.5px 22.5px;
   grid-template-rows: 22px 22px;
   gap: 0;
+  width: 45px;
+  height: 44px;
 }
+
 .track-header__group-buttons button .ui-glyph {
   display: block;
   width: 16px;
@@ -381,7 +406,39 @@
   -webkit-mask: var(--icon) center / contain no-repeat;
   mask: var(--icon) center / contain no-repeat;
 }
-.track-header__group-buttons button:focus-visible {
-  outline: 2px solid var(--track-color);
-  outline-offset: 1px;
+
+
+.track-header__button-image {
+  display: block;
+  width: 16px;
+  height: 16px;
+  object-fit: contain;
+  pointer-events: none;
+}
+
+.track-header__icon .track-header__glyph {
+  width: 24px;
+  height: 24px;
+  background: none;
+  -webkit-mask: none;
+  mask: none;
+  object-fit: contain;
+}
+
+.track-header__group-buttons button {
+  min-width: 20px;
+  min-height: 20px;
+}
+
+
+/* Preserve the authored colours and details in the original custom SVGs. */
+.track-header__icon .track-header__glyph {
+  display: block;
+  width: 24px;
+  height: 24px;
+  object-fit: contain;
+  filter: none !important;
+  background: none;
+  -webkit-mask: none;
+  mask: none;
 }
