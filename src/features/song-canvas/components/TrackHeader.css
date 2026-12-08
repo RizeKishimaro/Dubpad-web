@@ -406,3 +406,17 @@
   -webkit-mask: var(--icon) center / contain no-repeat;
   mask: var(--icon) center / contain no-repeat;
 }
+
+
+.track-header__button-image {
+  display: block;
+  width: 16px;
+  height: 16px;
+  object-fit: contain;
+  pointer-events: none;
+}
+
+.track-header__group-buttons button {
+  min-width: 20px;
+  min-height: 20px;
+}
