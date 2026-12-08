@@ -737,9 +737,9 @@
   background-image: none;
 }
 
-/* A soft, continuous color wash flows down each lane like a waterfall.
-   It is a smooth translucent gradient, not repeated bars, stripes, or pulses.
-   The mask leaves the cream-colored gutters untouched. */
+/* A visible glossy waterfall travels down each colored lane.
+   The wide soft glow and narrow specular highlight move together as one
+   continuous sheen. The lane mask keeps the cream gutters completely clear. */
 .arrangement-grid.is-processing .arrangement-grid__columns {
   position: relative;
   isolation: isolate;
@@ -749,17 +749,31 @@
   content: "";
   position: absolute;
   inset: 0;
-  z-index: 0;
+  z-index: 2;
   pointer-events: none;
-  background: linear-gradient(
-    to bottom,
-    rgba(255, 255, 255, 0) 0%,
-    rgba(255, 255, 255, 0.22) 48%,
-    rgba(255, 255, 255, 0) 100%
-  );
-  background-size: 100% 200%;
-  background-position: 0 100%;
-  animation: dubpad-color-waterfall 4.8s ease-in-out infinite;
+  mix-blend-mode: screen;
+  background:
+    linear-gradient(
+      112deg,
+      transparent 0%,
+      rgba(255, 255, 255, 0.04) 34%,
+      rgba(255, 255, 255, 0.62) 48%,
+      rgba(255, 255, 255, 0.78) 50%,
+      rgba(255, 255, 255, 0.38) 53%,
+      transparent 68%
+    ),
+    linear-gradient(
+      to bottom,
+      transparent 0%,
+      rgba(255, 255, 255, 0.30) 42%,
+      rgba(255, 255, 255, 0.48) 50%,
+      rgba(255, 255, 255, 0.30) 58%,
+      transparent 100%
+    );
+  background-size: 100% 58%, 100% 58%;
+  background-position: 0 150%, 0 150%;
+  background-repeat: no-repeat;
+  animation: dubpad-color-waterfall 3.2s linear infinite;
   -webkit-mask-image: linear-gradient(
     to right,
     #000 0 180px,
@@ -788,14 +802,14 @@
 }
 
 @keyframes dubpad-color-waterfall {
-  0% { background-position: 0 100%; }
-  100% { background-position: 0 0%; }
+  from { background-position: 0 150%, 0 150%; }
+  to { background-position: 0 -100%, 0 -100%; }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .arrangement-grid.is-processing .arrangement-grid__columns::before {
     animation: none;
-    background-position: 0 50%;
+    background-position: 0 50%, 0 50%;
   }
 }
 
