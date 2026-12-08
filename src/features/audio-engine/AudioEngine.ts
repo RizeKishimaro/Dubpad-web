@@ -182,6 +182,13 @@ class AudioEngine {
     return {
       audioContextCurrentTime: context.currentTime,
       globalTimelinePosition: this.getPosition(),
+      audibleTimelinePosition: this.getAudiblePosition(),
+      reportedOutputLatencyMs: (() => {
+        const context = getAudioContext();
+        const baseLatency = Number.isFinite(context.baseLatency) ? Math.max(0, context.baseLatency) : 0;
+        const outputLatency = Number.isFinite(context.outputLatency) ? Math.max(0, context.outputLatency) : 0;
+        return (baseLatency + outputLatency) * 1000;
+      })(),
       transportGroup: this.groupClock ? {
         groupId: this.groupClock.groupId,
         sampleRate: this.groupClock.sampleRate,
@@ -262,6 +269,36 @@ class AudioEngine {
       return this.groupClock.sourcePositionFrames / this.groupClock.sampleRate;
     }
     return this.getPositionAtContextTime(context.currentTime);
+  }
+
+  /**
+   * Position currently reaching the output device, for visual transport only.
+   * AudioContext.currentTime is the render clock, not the moment samples become
+   * audible at the speakers. Keep scheduling and source mapping on getPosition().
+   */
+  private getAudiblePosition(): number {
+    const clock = this.groupClock;
+    const context = getAudioContext();
+    if (!clock || !clock.playing || this.globallyPaused || this.waitingForAudio ||
+      context.state !== "running") {
+      return clock ? clock.sourcePositionFrames / clock.sampleRate : 0;
+    }
+
+    const baseLatency = Number.isFinite(context.baseLatency)
+      ? Math.max(0, context.baseLatency)
+      : 0;
+    const outputLatency = Number.isFinite(context.outputLatency)
+      ? Math.max(0, context.outputLatency)
+      : 0;
+    const outputDelay = baseLatency + outputLatency;
+    const elapsed = Math.max(0, context.currentTime - clock.scheduledContextTime - outputDelay);
+    let frame = clock.sourcePositionFrames + Math.round(elapsed * clock.sampleRate);
+
+    if (clock.loopBoundaries && frame >= clock.loopBoundaries.endFrame) {
+      const { startFrame, endFrame } = clock.loopBoundaries;
+      frame = startFrame + ((frame - startFrame) % (endFrame - startFrame));
+    }
+    return frame / clock.sampleRate;
   }
 
   /** Resolve an AudioContext time against the group's integer frame anchor. */
@@ -1019,7 +1056,7 @@ class AudioEngine {
       isPaused: this.mode !== null && this.globallyPaused,
       playingClipIds,
       activeClipId: playingClipIds[0] ?? null,
-      currentTime: this.getPosition(),
+      currentTime: this.getAudiblePosition(),
       mode: this.mode,
       duration: this.duration,
     });
@@ -1090,6 +1127,7 @@ class AudioEngine {
         }
       }
       const position = this.getPosition();
+      const audiblePosition = this.getAudiblePosition();
       let hasLoopingSource = false;
       for (const schedule of this.sourceSchedules.values()) {
         if (schedule.loop) {
@@ -1097,7 +1135,9 @@ class AudioEngine {
           break;
         }
       }
-      publishTransportFrame(hasLoopingSource ? position : Math.min(position, this.duration));
+      publishTransportFrame(
+        hasLoopingSource ? audiblePosition : Math.min(audiblePosition, this.duration),
+      );
 
       if (
         this.mode === "arrangement" &&
