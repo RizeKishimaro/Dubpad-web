@@ -52,8 +52,8 @@ export function TrackHeader({ type }: TrackHeaderProps) {
   return (
     <header className={`track-header track-header--${type}`} style={{ "--track-color": track.color } as React.CSSProperties}>
       <div className="track-header__identity">
-        <div className="track-header__icon"><span className="track-header__glyph"
-          style={{ "--icon": `url(${track.icon})` } as React.CSSProperties} aria-hidden="true" /></div>
+        <div className="track-header__icon"><img className="track-header__glyph"
+          src={track.icon} alt="" /></div>
         <span className="track-header__name">{track.label}</span>
       </div>
       <div className="track-header__control-panel">
