@@ -13,6 +13,7 @@ export type TransportState = {
   mode: PlaybackMode;
   activeClipId: string | null;
   playingClipIds: string[];
+  synchronizedAuditionStem: "drums" | "bass" | "other" | "vocals" | null;
 };
 
 const initialState: TransportState = {
@@ -24,6 +25,7 @@ const initialState: TransportState = {
   mode: null,
   activeClipId: null,
   playingClipIds: [],
+  synchronizedAuditionStem: null,
 };
 
 let state = initialState;
