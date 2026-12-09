@@ -238,9 +238,13 @@ function ClipPlayhead({ clip, transport }: { clip: AudioClip; transport: Transpo
   // A synchronized same-stem audition is one shared playback session. Keep
   // every clip playhead on that stem mounted while the session is active,
   // even if an individual clip is stopped or reaches its own end first.
+  // Only clips explicitly enrolled in this synchronized audition may
+  // share its visual clock. Matching the stem alone incorrectly animates
+  // unrelated or manually stopped clips on the same instrument.
   const isSynchronizedClipAudition =
     transport.mode === "clip" &&
     transport.synchronizedAuditionStem === clip.stem &&
+    transport.synchronizedAuditionClipIds.includes(clip.id) &&
     transport.playingClipIds.length > 0;
   const visible = (isInPlaybackSession || isSynchronizedClipAudition) &&
     (transport.isPlaying || transport.isPaused) && clipDuration > 0;
