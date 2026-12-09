@@ -23,6 +23,7 @@ import {
 
 import {
   useTransportStore,
+  getTransportState,
   registerTransportFrameRenderer,
   type TransportState,
 } from "../../../stores/transport.store";
@@ -253,6 +254,15 @@ function ClipPlayhead({ clip, transport }: { clip: AudioClip; transport: Transpo
     const renderPosition = (position: number) => {
       const playhead = element.current;
       if (!playhead) return;
+
+      // Transport shutdown publishes a final state and then resets its shared
+      // frame position to zero. Ignore those teardown frames so the playhead
+      // remains at the last audible position instead of snapping to zero or
+      // being hidden by the now-inactive clip-local timeline.
+      const currentTransport = getTransportState();
+      if (hasPlayed && !currentTransport.isPlaying && !currentTransport.isPaused &&
+        currentTransport.mode === null) return;
+
       const elapsed = isSynchronizedClipAudition
         ? position
         : position - clip.startTime;
@@ -280,7 +290,7 @@ function ClipPlayhead({ clip, transport }: { clip: AudioClip; transport: Transpo
       unregister();
       resizeObserver?.disconnect();
     };
-  }, [clip.startTime, clipDuration, clip.loopEnabled, visible, isSynchronizedClipAudition]);
+  }, [clip.startTime, clipDuration, clip.loopEnabled, visible, isSynchronizedClipAudition, hasPlayed]);
 
   return visible || hasPlayed
     ? <div ref={element} className="arrangement-clip__playhead" />
