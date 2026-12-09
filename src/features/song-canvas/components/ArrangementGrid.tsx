@@ -235,13 +235,20 @@ function ClipPlayhead({ clip, transport }: { clip: AudioClip; transport: Transpo
   const clipDuration = clip.endTime - clip.startTime;
   const visible = isInPlaybackSession &&
     (transport.isPlaying || transport.isPaused) && clipDuration > 0;
+  // Same-stem audition starts every selected clip from its own source start
+  // on one shared clock, so its playheads advance from zero independently of
+  // each clip's arrangement position.
+  const isSynchronizedClipAudition =
+    transport.mode === "clip" && transport.playingClipIds.length > 1;
 
   useEffect(() => {
     if (!visible) return;
     const renderPosition = (position: number) => {
       const playhead = element.current;
       if (!playhead) return;
-      const elapsed = position - clip.startTime;
+      const elapsed = isSynchronizedClipAudition
+        ? position
+        : position - clip.startTime;
       const inClip = elapsed >= 0 && (clip.loopEnabled || elapsed <= clipDuration);
       if (!inClip) {
         playhead.style.opacity = "0";
@@ -265,7 +272,7 @@ function ClipPlayhead({ clip, transport }: { clip: AudioClip; transport: Transpo
       unregister();
       resizeObserver?.disconnect();
     };
-  }, [clip.startTime, clipDuration, clip.loopEnabled, visible]);
+  }, [clip.startTime, clipDuration, clip.loopEnabled, visible, isSynchronizedClipAudition]);
 
   return visible
     ? <div ref={element} className="arrangement-clip__playhead" />
