@@ -364,41 +364,6 @@ class AudioEngine {
     return position;
   }
 
-  /** Any active stem joins the same project transport clock. */
-  private hasSharedGroupPeer(clipId: string): boolean {
-    const clip = getClipState().clips[clipId];
-    if (!clip) return false;
-    return [...this.activeClipIds].some((activeId) => {
-      const activeClip = getClipState().clips[activeId];
-      return activeId !== clipId && activeClip?.active;
-    });
-  }
-
-  /** Same-stem peers use the dedicated synchronized source-start audition. */
-  private hasSameStemPeer(clipId: string): boolean {
-    const clip = getClipState().clips[clipId];
-    if (!clip) return false;
-    return [...this.activeClipIds].some((activeId) => {
-      const activeClip = getClipState().clips[activeId];
-      return activeId !== clipId && activeClip?.active && activeClip.stem === clip.stem;
-    }) || (
-      this.synchronizedAuditionStem === clip.stem &&
-      [...this.activeClipIds].some((activeId) =>
-        getClipState().clips[activeId]?.stem === clip.stem
-      )
-    );
-  }
-
-  /** A cross-stem peer means this is a mix, not an isolated stem audition. */
-  private hasOtherStemPeer(clipId: string): boolean {
-    const clip = getClipState().clips[clipId];
-    if (!clip) return false;
-    return [...this.activeClipIds].some((activeId) => {
-      const activeClip = getClipState().clips[activeId];
-      return activeId !== clipId && activeClip?.active && activeClip.stem !== clip.stem;
-    });
-  }
-
   private advanceClipGeneration(clipId: string): number {
     const generation = ++this.clipGenerationSequence;
     this.clipPlaybackGenerations.set(clipId, generation);
@@ -1462,9 +1427,6 @@ class AudioEngine {
     if (!clip?.active || !this.getClipBuffer(clip)) return;
 
     const scheduleAt = context.currentTime + 0.03;
-    const joinedSharedGroup = this.hasSharedGroupPeer(clipId);
-    const joinedSameStemGroup = this.hasSameStemPeer(clipId);
-    const joinedOtherStemGroup = this.hasOtherStemPeer(clipId);
     const buffer = this.getClipBuffer(clip);
     if (!buffer) return;
     const sourceRate = getProjectState().completedSections[clip.sectionId]?.sampleRate ?? buffer.sampleRate;
@@ -1473,7 +1435,7 @@ class AudioEngine {
     if (mappedSourceStart === null || mappedSourceEnd === null) return;
     const sourceStart = mappedSourceStart / buffer.sampleRate;
     const sourceEnd = Math.min(buffer.length, mappedSourceEnd) / buffer.sampleRate;
-    let pausedOffset = joinedSharedGroup ? undefined : this.pausedLocalOffsets.get(clipId);
+    let pausedOffset = this.pausedLocalOffsets.get(clipId);
     // Replaying after the clip already reached its end starts from its source
     // beginning. A paused clip before the end retains its sample offset.
     if (pausedOffset !== undefined && pausedOffset >= sourceEnd) {
@@ -1495,71 +1457,14 @@ class AudioEngine {
     this.activeClipIds.add(clipId);
     if (!joinedSharedGroup) this.localPlaybackClipIds.add(clipId);
 
-    // Same-stem clip audition is a comparison workflow: restart every active
-    // clip on that stem from its own source start at one shared AudioContext
-    // timestamp. This makes transient alignment audible instead of comparing
-    // unrelated click times or arrangement positions.
-    if (joinedSameStemGroup && !joinedOtherStemGroup && this.mode === "clip") {
-      this.synchronizedAuditionStem = clip.stem;
-      const auditionClips = [...this.activeClipIds]
-        .map((activeId) => getClipState().clips[activeId])
-        .filter((activeClip): activeClip is AudioClip =>
-          Boolean(activeClip?.active && activeClip.stem === clip.stem)
-        );
-      this.synchronizedAuditionClipIds = new Set(auditionClips.map((auditionClip) => auditionClip.id));
-      const sharedStartAt = context.currentTime + 0.05;
-
-      for (const auditionClip of auditionClips) {
-        this.stopSource(auditionClip.id);
-        this.localPlaybackClipIds.add(auditionClip.id);
-        this.pausedLocalOffsets.delete(auditionClip.id);
-      }
-
-      this.beginTimeline(0, sharedStartAt);
-      for (const auditionClip of auditionClips) {
-        const auditionBuffer = this.getClipBuffer(auditionClip);
-        if (!auditionBuffer) continue;
-        const auditionSourceRate = getProjectState().completedSections[auditionClip.sectionId]?.sampleRate ??
-          auditionBuffer.sampleRate;
-        const auditionSourceStart = mapSourceSampleRate(
-          auditionClip.sourceStartSample,
-          auditionSourceRate,
-          auditionBuffer.sampleRate,
-        );
-        if (auditionSourceStart === null) continue;
-        this.scheduleClip(
-          auditionClip,
-          auditionClip.startTime,
-          sharedStartAt,
-          this.generation,
-          "clip-local",
-          auditionSourceStart / auditionBuffer.sampleRate,
-        );
-      }
-
-      this.syncTransport();
-      this.startClock();
-      return;
-    }
-
     const position = this.getPosition();
-    const targetPosition = this.globallyPaused
-      ? position
-      : joinedSharedGroup
-        ? this.getPositionAtContextTime(scheduleAt)
-        : resumeTimelinePosition;
-    // A looped stem that joins an already-playing group must stay on the
-    // shared timeline even when the playhead is beyond this clip's first pass.
-    // scheduleClip() wraps its mapped source offset into [sourceStart, sourceEnd),
-    // so every stem reaches the same loop phase instead of restarting on its
-    // own click time. Non-looping clips still replay locally after their end.
-    // Once another stem is active, this clip must join the existing master
-    // timeline. Never fall back to a per-clip clock just because its own
-    // arrangement range is outside the current playhead; an out-of-range
-    // non-looping clip simply has no source at this timeline position.
-    const scheduleMode = joinedSharedGroup ? "timeline" : "clip-local";
-    if (scheduleMode === "clip-local") this.localPlaybackClipIds.add(clipId);
-    else this.localPlaybackClipIds.delete(clipId);
+    // A clip-button press is an independent audition: start this clip at its
+    // own source offset without stopping or rescheduling any existing source.
+    // The shared project clock still advances every clip's playhead together;
+    // clipLocalPlaybackStartPositions records this source's clock origin.
+    const targetPosition = this.getPositionAtContextTime(scheduleAt);
+    const scheduleMode = "clip-local" as const;
+    this.localPlaybackClipIds.add(clipId);
 
     // If globally paused, remember this clip and defer its source until resume.
     if (this.globallyPaused) {
@@ -1606,18 +1511,14 @@ class AudioEngine {
     this.pendingClipRequests.delete(clipId);
     if (!this.activeClipIds.has(clipId) && !this.sources.has(clipId)) return;
 
-    if (!this.hasSharedGroupPeer(clipId)) {
+    if (this.localPlaybackClipIds.has(clipId)) {
       const offset = this.getCurrentSourceOffset(clipId);
       const schedule = this.sourceSchedules.get(clipId);
       if (schedule && offset < schedule.sourceEnd) {
         this.pausedLocalOffsets.set(clipId, offset);
-        this.localPlaybackClipIds.add(clipId);
+      } else {
+        this.pausedLocalOffsets.delete(clipId);
       }
-      else this.pausedLocalOffsets.delete(clipId);
-    } else {
-      // A stem in a live split group never keeps a private resume offset.
-      this.pausedLocalOffsets.delete(clipId);
-      this.localPlaybackClipIds.delete(clipId);
     }
 
     this.stopSource(clipId);
@@ -1715,11 +1616,10 @@ class AudioEngine {
     this.globallyPaused = true;
 
     for (const clipId of this.localPlaybackClipIds) {
-      if (!this.hasSharedGroupPeer(clipId)) {
-        this.pausedLocalOffsets.set(clipId, this.getCurrentSourceOffset(clipId));
-      } else {
-        this.pausedLocalOffsets.delete(clipId);
-        this.localPlaybackClipIds.delete(clipId);
+      const offset = this.getCurrentSourceOffset(clipId);
+      const schedule = this.sourceSchedules.get(clipId);
+      if (schedule && offset < schedule.sourceEnd) {
+        this.pausedLocalOffsets.set(clipId, offset);
       }
     }
 
