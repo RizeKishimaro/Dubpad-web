@@ -881,7 +881,9 @@ class AudioEngine {
     }
 
     const scheduledTime = startAt + scheduleDelay;
-    const timelinePositionAtStart = timelinePosition + scheduleDelay;
+    const timelinePositionAtStart = scheduleMode === "clip-local"
+      ? this.getPositionAtContextTime(scheduledTime)
+      : timelinePosition + scheduleDelay;
 
     if (import.meta.env.DEV) {
       const sourceStartArguments = clip.loopEnabled
@@ -1116,6 +1118,11 @@ class AudioEngine {
       duration: this.duration,
       synchronizedAuditionStem: this.synchronizedAuditionStem,
       synchronizedAuditionClipIds: [...this.synchronizedAuditionClipIds],
+      clipLocalPlaybackStartPositions: Object.fromEntries(
+        [...this.sourceSchedules]
+          .filter(([clipId]) => this.localPlaybackClipIds.has(clipId))
+          .map(([clipId, schedule]) => [clipId, schedule.timelinePositionAtStart]),
+      ),
     });
 
     if (this.activeClipIds.size === 0) {

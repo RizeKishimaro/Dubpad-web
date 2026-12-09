@@ -232,59 +232,62 @@ function ClipControls({
 function ClipPlayhead({ clip, transport }: { clip: AudioClip; transport: TransportState }) {
   const element = useRef<HTMLDivElement>(null);
   const clipWidth = useRef(0);
-  const [hasPlayed, setHasPlayed] = useState(false);
-  const isInPlaybackSession = transport.playingClipIds.includes(clip.id);
-  const clipDuration = clip.endTime - clip.startTime;
-  // A synchronized same-stem audition is one shared playback session. Keep
-  // every clip playhead on that stem mounted while the session is active,
-  // even if an individual clip is stopped or reaches its own end first.
-  // Only clips explicitly enrolled in this synchronized audition may
-  // share its visual clock. Matching the stem alone incorrectly animates
-  // unrelated or manually stopped clips on the same instrument.
-  const isSynchronizedClipAudition =
-    transport.mode === "clip" &&
-    transport.synchronizedAuditionStem === clip.stem &&
-    transport.synchronizedAuditionClipIds.includes(clip.id) &&
-    transport.playingClipIds.length > 0;
-  const visible = (isInPlaybackSession || isSynchronizedClipAudition) &&
-    (transport.isPlaying || transport.isPaused) && clipDuration > 0;
+  // Keep the latest props available to the frame renderer without tearing down
+  // and re-registering it whenever transport state changes.
+  const clipRef = useRef(clip);
+  const transportRef = useRef(transport);
+  clipRef.current = clip;
+  transportRef.current = transport;
 
   useEffect(() => {
-    if (!visible) return;
-    // Keep the final playhead position mounted after a non-looping source ends.
-    // The transport clears playingClipIds/mode on completion, but the clip UI
-    // should retain the last rendered position until the next playback.
-    setHasPlayed(true);
     const renderPosition = (position: number) => {
       const playhead = element.current;
       if (!playhead) return;
 
-      // Transport shutdown publishes a final state and then resets its shared
-      // frame position to zero. Ignore those teardown frames so the playhead
-      // remains at the last audible position instead of snapping to zero or
-      // being hidden by the now-inactive clip-local timeline.
-      const currentTransport = getTransportState();
-      if (hasPlayed && !currentTransport.isPlaying && !currentTransport.isPaused &&
-        currentTransport.mode === null) return;
-
-      const elapsed = isSynchronizedClipAudition
-        ? position
-        : position - clip.startTime;
-      // A looping clip remains in range after its first pass. Hide only
-      // before its start, or after the end of a non-looping clip.
-      if (!isSynchronizedClipAudition &&
-        (elapsed < 0 || (!clip.loopEnabled && elapsed > clipDuration))) {
+      const currentClip = clipRef.current;
+      const currentTransport = getTransportState() ?? transportRef.current;
+      const clipDuration = currentClip.endTime - currentClip.startTime;
+      if (clipDuration <= 0) {
         playhead.style.opacity = "0";
         return;
       }
-      // In a synchronized audition, keep the playhead parked at the clip end
-      // rather than disappearing when a shorter clip finishes before its peers.
-      const progress = clip.loopEnabled
-        ? (elapsed % clipDuration) / clipDuration
+
+      const isPlayingThisClip = currentTransport.playingClipIds.includes(currentClip.id);
+      const isSynchronizedClipAudition =
+        currentTransport.mode === "clip" &&
+        currentTransport.synchronizedAuditionStem === currentClip.stem &&
+        currentTransport.synchronizedAuditionClipIds.includes(currentClip.id);
+      const isActive = isPlayingThisClip || isSynchronizedClipAudition;
+      const transportActive = currentTransport.isPlaying || currentTransport.isPaused;
+      if (!isActive || !transportActive) {
+        playhead.style.opacity = "0";
+        return;
+      }
+
+      // Clip-local auditions start at their actual shared-clock origin;
+      // arrangement playback follows the clip's timeline position.
+      const localStart = (currentTransport as TransportState & {
+        clipLocalPlaybackStartPositions?: Record<string, number>;
+      }).clipLocalPlaybackStartPositions?.[currentClip.id];
+      const elapsed = isSynchronizedClipAudition
+        ? position
+        : currentTransport.mode === "clip" && localStart !== undefined
+          ? position - localStart
+          : position - currentClip.startTime;
+
+      if (!isSynchronizedClipAudition &&
+        (elapsed < 0 || (!currentClip.loopEnabled && elapsed > clipDuration))) {
+        playhead.style.opacity = "0";
+        return;
+      }
+
+      const progress = currentClip.loopEnabled
+        ? ((elapsed % clipDuration) + clipDuration) % clipDuration / clipDuration
         : Math.max(0, Math.min(1, elapsed / clipDuration));
       playhead.style.opacity = "1";
       playhead.style.transform = `translate3d(${progress * clipWidth.current}px, 0, 0)`;
     };
+
     const parent = element.current?.parentElement;
     const measureWidth = () => { clipWidth.current = parent?.clientWidth ?? 0; };
     measureWidth();
@@ -297,11 +300,11 @@ function ClipPlayhead({ clip, transport }: { clip: AudioClip; transport: Transpo
       unregister();
       resizeObserver?.disconnect();
     };
-  }, [clip.startTime, clipDuration, clip.loopEnabled, visible, isSynchronizedClipAudition, hasPlayed]);
+  }, []);
 
-  return visible || hasPlayed
-    ? <div ref={element} className="arrangement-clip__playhead" />
-    : null;
+  // Mount once for the lifetime of the waveform clip. Visibility is controlled
+  // imperatively by the shared frame renderer, never by React transport state.
+  return <div ref={element} className="arrangement-clip__playhead" style={{ opacity: 0 }} />;
 }
 
 function getWaveformPathFromPeaks(
