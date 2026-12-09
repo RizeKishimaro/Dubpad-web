@@ -245,7 +245,7 @@ function ClipPlayhead({ clip, transport }: { clip: AudioClip; transport: Transpo
       if (!playhead) return;
 
       const currentClip = clipRef.current;
-      const currentTransport = getTransportState();
+      const currentTransport = getTransportState() ?? transportRef.current;
       const clipDuration = currentClip.endTime - currentClip.startTime;
       if (clipDuration <= 0) {
         playhead.style.opacity = "0";
