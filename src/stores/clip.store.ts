@@ -124,6 +124,27 @@ export function selectClip(clipId: string | null) {
 }
 
 /**
+ * Allocate fresh child IDs when a clip is split, linked, and split again.
+ * Recombined children remain in the store as inactive edit history.
+ */
+function createSplitIds(
+  original: AudioClip,
+  clips: Record<string, AudioClip>,
+): { leftId: string; rightId: string } {
+  const middleSample = original.sourceStartSample + Math.floor(
+    (original.sourceEndSample - original.sourceStartSample) / 2,
+  );
+  const baseId = original.id + ":split:" + (original.splitDepth + 1) + ":" + middleSample;
+  let splitId = baseId;
+  let revision = 1;
+
+  while (clips[splitId + ":left"] || clips[splitId + ":right"]) {
+    splitId = baseId + ":" + revision++;
+  }
+
+  return { leftId: splitId + ":left", rightId: splitId + ":right" };
+}
+/**
  * Split a clip into two independent clips.
  *
  * The source audio is not copied or modified.
@@ -149,13 +170,7 @@ export function splitClip(clipId: string): string[] {
     original.startTime +
     (original.endTime - original.startTime) * timeRatio;
 
-  const splitId = `${original.id}:split:${original.splitDepth + 1}:${middleSample}`;
-
-  const leftId = `${splitId}:left`;
-  const rightId = `${splitId}:right`;
-
-  // Avoid duplicate split operations.
-  if (state.clips[leftId] || state.clips[rightId]) return [];
+  const { leftId, rightId } = createSplitIds(original, state.clips);
 
   const leftClip: AudioClip = {
     ...original,
@@ -272,10 +287,7 @@ export function splitAllActiveClips(): number {
     const middleSample = original.sourceStartSample + Math.floor(sampleLength / 2);
     const timeRatio = (middleSample - original.sourceStartSample) / sampleLength;
     const middleTime = original.startTime + (original.endTime - original.startTime) * timeRatio;
-    const splitId = `${original.id}:split:${original.splitDepth + 1}:${middleSample}`;
-    const leftId = `${splitId}:left`;
-    const rightId = `${splitId}:right`;
-    if (clips[leftId] || clips[rightId]) continue;
+    const { leftId, rightId } = createSplitIds(original, clips);
     clips[original.id] = { ...original, active: false, childClipIds: [leftId, rightId] };
     clips[leftId] = { ...original, id: leftId, sourceEndSample: middleSample, endTime: middleTime, parentClipId: original.id, childClipIds: [], splitDepth: original.splitDepth + 1, active: true };
     clips[rightId] = { ...original, id: rightId, sourceStartSample: middleSample, startTime: middleTime, parentClipId: original.id, childClipIds: [], splitDepth: original.splitDepth + 1, active: true };
