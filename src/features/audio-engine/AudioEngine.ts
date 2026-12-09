@@ -1091,6 +1091,12 @@ class AudioEngine {
     // armed for arrangement playback or waiting on a remote segment download.
     const playingClipIds = [...this.sources.keys()];
 
+    const synchronizedStemStillActive = this.synchronizedAuditionStem !== null &&
+      [...this.activeClipIds].some((clipId) =>
+        getClipState().clips[clipId]?.stem === this.synchronizedAuditionStem
+      );
+    if (!synchronizedStemStillActive) this.synchronizedAuditionStem = null;
+
     updateTransport({
       isPlaying: this.sources.size > 0 && !this.globallyPaused,
       isBuffering: this.mode === "arrangement" && this.activeClipIds.size > 0 && this.sources.size === 0 && !this.globallyPaused,
@@ -1102,12 +1108,6 @@ class AudioEngine {
       duration: this.duration,
       synchronizedAuditionStem: this.synchronizedAuditionStem,
     });
-
-    const synchronizedStemStillActive = this.synchronizedAuditionStem !== null &&
-      [...this.activeClipIds].some((clipId) =>
-        getClipState().clips[clipId]?.stem === this.synchronizedAuditionStem
-      );
-    if (!synchronizedStemStillActive) this.synchronizedAuditionStem = null;
 
     if (this.activeClipIds.size === 0) {
       this.synchronizedAuditionStem = null;
@@ -1820,6 +1820,7 @@ class AudioEngine {
     this.cancelClock();
     this.stopAllSources();
     this.localPlaybackClipIds.clear();
+    this.synchronizedAuditionStem = null;
     this.pausedLocalOffsets.clear();
 
     this.activeClipIds.clear();
