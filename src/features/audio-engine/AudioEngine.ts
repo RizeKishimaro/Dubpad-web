@@ -485,42 +485,64 @@ class AudioEngine {
       const queueMs = performance.now() - preparationStartedAt;
       try {
         const context = getAudioContext();
-        const decodedParts: Array<{ decoded: AudioBuffer; startFrame: number; endFrame: number }> = [];
-        let fetchMs = 0;
-        let decodeMs = 0;
-        let bytesFetched = 0;
-        let previousEndSample: number | null = null;
         const sourceOriginSample = source.parts[0]?.startSample ?? 0;
-        for (const part of source.parts) {
-          if (previousEndSample !== null && part.startSample !== previousEndSample) {
+        // Validate manifest ordering before starting parallel requests. The old
+        // serial fetch+decode loop made first playback latency the sum of every
+        // part's network and decode time (often tens of seconds for remote stems).
+        for (let index = 0; index < source.parts.length; index++) {
+          const part = source.parts[index];
+          const previousPart = source.parts[index - 1];
+          if (previousPart && part.startSample !== previousPart.endSample) {
             throw new Error(`Server stem block ${clip.sectionId} has a gap or overlap between source segments.`);
           }
           if (part.sampleRate !== source.sampleRate || part.endSample - part.startSample !== part.frames) {
             throw new Error(`Server stem block ${clip.sectionId} has inconsistent source-frame metadata.`);
           }
-          const fetchStartedAt = performance.now();
-          const response = await fetch(part.url);
-          if (!response.ok) throw new Error(`Could not fetch ${clip.stem} segment ${clip.sectionId} (${response.status}).`);
-          const bytes = await response.arrayBuffer();
-          fetchMs += performance.now() - fetchStartedAt;
-          bytesFetched += bytes.byteLength;
-          const decodeStartedAt = performance.now();
-          const decoded = await context.decodeAudioData(bytes);
-          decodeMs += performance.now() - decodeStartedAt;
-          if (decoded.numberOfChannels !== part.channels) {
-            throw new Error(`Decoded ${clip.stem} segment channel count does not match its manifest.`);
-          }
-          // Map absolute source boundaries, not each segment duration. Independent
-          // decodeAudioData calls can round resampled segment lengths differently;
-          // concatenating those rounded lengths accumulates per-part timing error.
-          const startFrame = mapSourceSampleRate(part.startSample - sourceOriginSample, source.sampleRate, context.sampleRate);
-          const endFrame = mapSourceSampleRate(part.endSample - sourceOriginSample, source.sampleRate, context.sampleRate);
-          if (startFrame === null || endFrame === null || endFrame <= startFrame) {
-            throw new Error(`Server stem block ${clip.sectionId} has invalid mapped frame boundaries.`);
-          }
-          decodedParts.push({ decoded, startFrame, endFrame });
-          previousEndSample = part.endSample;
         }
+
+        const decodedParts: Array<{ decoded: AudioBuffer; startFrame: number; endFrame: number }> =
+          new Array(source.parts.length);
+        let fetchMs = 0;
+        let decodeMs = 0;
+        let bytesFetched = 0;
+        let nextPartIndex = 0;
+        const sourcePartWorker = async () => {
+          while (true) {
+            const index = nextPartIndex++;
+            if (index >= source.parts.length) return;
+            const part = source.parts[index];
+            const fetchStartedAt = performance.now();
+            const response = await fetch(part.url);
+            if (!response.ok) {
+              throw new Error(`Could not fetch ${clip.stem} segment ${clip.sectionId} (${response.status}).`);
+            }
+            const bytes = await response.arrayBuffer();
+            fetchMs += performance.now() - fetchStartedAt;
+            bytesFetched += bytes.byteLength;
+            const decodeStartedAt = performance.now();
+            const decoded = await context.decodeAudioData(bytes);
+            decodeMs += performance.now() - decodeStartedAt;
+            if (decoded.numberOfChannels !== part.channels) {
+              throw new Error(`Decoded ${clip.stem} segment channel count does not match its manifest.`);
+            }
+            // Map absolute source boundaries, not each segment duration. Independent
+            // decodeAudioData calls can round resampled segment lengths differently;
+            // concatenating those rounded lengths accumulates per-part timing error.
+            const startFrame = mapSourceSampleRate(
+              part.startSample - sourceOriginSample, source.sampleRate, context.sampleRate,
+            );
+            const endFrame = mapSourceSampleRate(
+              part.endSample - sourceOriginSample, source.sampleRate, context.sampleRate,
+            );
+            if (startFrame === null || endFrame === null || endFrame <= startFrame) {
+              throw new Error(`Server stem block ${clip.sectionId} has invalid mapped frame boundaries.`);
+            }
+            decodedParts[index] = { decoded, startFrame, endFrame };
+          }
+        };
+        await Promise.all(
+          Array.from({ length: Math.min(4, source.parts.length) }, () => sourcePartWorker()),
+        );
         if (!decodedParts.length) return null;
         const totalFrames = mapSourceSampleRate(source.frames, source.sampleRate, context.sampleRate);
         if (totalFrames === null || totalFrames <= 0) {
