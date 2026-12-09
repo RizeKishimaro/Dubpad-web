@@ -266,7 +266,10 @@ function ClipPlayhead({ clip, transport }: { clip: AudioClip; transport: Transpo
       const elapsed = isSynchronizedClipAudition
         ? position
         : position - clip.startTime;
-      if (!isSynchronizedClipAudition && (elapsed < 0 || elapsed > clipDuration)) {
+      // A looping clip remains in range after its first pass. Hide only
+      // before its start, or after the end of a non-looping clip.
+      if (!isSynchronizedClipAudition &&
+        (elapsed < 0 || (!clip.loopEnabled && elapsed > clipDuration))) {
         playhead.style.opacity = "0";
         return;
       }
