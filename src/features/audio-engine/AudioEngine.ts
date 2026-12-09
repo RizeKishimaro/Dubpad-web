@@ -741,11 +741,12 @@ class AudioEngine {
         !this.isCurrentClipGeneration(clip.id, clipGeneration) ||
         this.sources.has(clip.id) || !getClipState().clips[clip.id]?.active) return;
       const context = getAudioContext();
-      if (scheduleMode === "timeline" && this.mode === "arrangement" &&
+      if (scheduleMode === "timeline" &&
         generation === this.generation && !this.globallyPaused) {
-        // Rebase late network/decode completion onto the ONE arrangement clock.
-        // Never add each clip's private load duration to its start time: that
-        // makes every stem drift by a different amount.
+        // Rebase late network/decode completion onto the ONE shared clock in
+        // both arrangement playback and clip audition. A stale AudioContext
+        // startAt paired with an advanced timelinePosition can make a newly
+        // joined stem start at the wrong source offset (or be skipped).
         startAt = context.currentTime + 0.03;
         timelinePosition = this.getPositionAtContextTime(startAt);
       } else {
