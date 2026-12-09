@@ -1455,7 +1455,6 @@ class AudioEngine {
     }
 
     this.activeClipIds.add(clipId);
-    if (!joinedSharedGroup) this.localPlaybackClipIds.add(clipId);
 
     const position = this.getPosition();
     // A clip-button press is an independent audition: start this clip at its
