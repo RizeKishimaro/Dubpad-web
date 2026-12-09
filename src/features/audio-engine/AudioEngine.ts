@@ -71,6 +71,8 @@ class AudioEngine {
   private sectionRetryCount = new Map<string, number>();
   private localPlaybackClipIds = new Set<string>();
   private synchronizedAuditionStem: StemName | null = null;
+  /** Exact clips participating in the current same-stem audition. */
+  private synchronizedAuditionClipIds = new Set<string>();
   private pausedLocalOffsets = new Map<string, number>();
   private mutedStems = new Set<StemName>();
   private soloedStems = new Set<StemName>();
@@ -1091,11 +1093,17 @@ class AudioEngine {
     // armed for arrangement playback or waiting on a remote segment download.
     const playingClipIds = [...this.sources.keys()];
 
+    // The active clip set is UI/control state; a source can remain audible
+    // while that set is being reconciled after an individual clip is stopped.
+    // Keep the shared audition clock identified by the actual live sources.
     const synchronizedStemStillActive = this.synchronizedAuditionStem !== null &&
-      [...this.activeClipIds].some((clipId) =>
-        getClipState().clips[clipId]?.stem === this.synchronizedAuditionStem
+      [...this.sourceMixNodes.values()].some((source) =>
+        source.stem === this.synchronizedAuditionStem
       );
-    if (!synchronizedStemStillActive) this.synchronizedAuditionStem = null;
+    if (!synchronizedStemStillActive) {
+      this.synchronizedAuditionStem = null;
+      this.synchronizedAuditionClipIds.clear();
+    }
 
     updateTransport({
       isPlaying: this.sources.size > 0 && !this.globallyPaused,
@@ -1107,6 +1115,7 @@ class AudioEngine {
       mode: this.mode,
       duration: this.duration,
       synchronizedAuditionStem: this.synchronizedAuditionStem,
+      synchronizedAuditionClipIds: [...this.synchronizedAuditionClipIds],
     });
 
     if (this.activeClipIds.size === 0) {
@@ -1123,6 +1132,7 @@ class AudioEngine {
         activeClipId: null,
         playingClipIds: [],
         synchronizedAuditionStem: null,
+        synchronizedAuditionClipIds: [],
       });
     }
   }
@@ -1466,6 +1476,7 @@ class AudioEngine {
         .filter((activeClip): activeClip is AudioClip =>
           Boolean(activeClip?.active && activeClip.stem === clip.stem)
         );
+      this.synchronizedAuditionClipIds = new Set(auditionClips.map((auditionClip) => auditionClip.id));
       const sharedStartAt = context.currentTime + 0.05;
 
       for (const auditionClip of auditionClips) {
@@ -1581,6 +1592,9 @@ class AudioEngine {
 
     this.stopSource(clipId);
     this.activeClipIds.delete(clipId);
+    // A manually stopped clip must leave the synchronized visual group too.
+    // Natural source completion deliberately keeps membership until its peers end.
+    this.synchronizedAuditionClipIds.delete(clipId);
 
     this.syncTransport();
 
@@ -1613,6 +1627,7 @@ class AudioEngine {
     this.stop();
     this.localPlaybackClipIds.clear();
     this.synchronizedAuditionStem = null;
+    this.synchronizedAuditionClipIds.clear();
     this.pausedLocalOffsets.clear();
 
     this.mode = "arrangement";
@@ -1821,6 +1836,7 @@ class AudioEngine {
     this.stopAllSources();
     this.localPlaybackClipIds.clear();
     this.synchronizedAuditionStem = null;
+    this.synchronizedAuditionClipIds.clear();
     this.pausedLocalOffsets.clear();
 
     this.activeClipIds.clear();
