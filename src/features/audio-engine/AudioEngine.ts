@@ -1091,9 +1091,12 @@ class AudioEngine {
     // armed for arrangement playback or waiting on a remote segment download.
     const playingClipIds = [...this.sources.keys()];
 
+    // The active clip set is UI/control state; a source can remain audible
+    // while that set is being reconciled after an individual clip is stopped.
+    // Keep the shared audition clock identified by the actual live sources.
     const synchronizedStemStillActive = this.synchronizedAuditionStem !== null &&
-      [...this.activeClipIds].some((clipId) =>
-        getClipState().clips[clipId]?.stem === this.synchronizedAuditionStem
+      [...this.sourceMixNodes.values()].some((source) =>
+        source.stem === this.synchronizedAuditionStem
       );
     if (!synchronizedStemStillActive) this.synchronizedAuditionStem = null;
 
