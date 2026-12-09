@@ -15,6 +15,7 @@ export type TransportState = {
   playingClipIds: string[];
   synchronizedAuditionStem: "drums" | "bass" | "other" | "vocals" | null;
   synchronizedAuditionClipIds: string[];
+  clipLocalPlaybackStartPositions: Record<string, number>;
 };
 
 const initialState: TransportState = {
@@ -28,6 +29,7 @@ const initialState: TransportState = {
   playingClipIds: [],
   synchronizedAuditionStem: null,
   synchronizedAuditionClipIds: [],
+  clipLocalPlaybackStartPositions: {},
 };
 
 let state = initialState;
