@@ -1435,17 +1435,10 @@ class AudioEngine {
     if (mappedSourceStart === null || mappedSourceEnd === null) return;
     const sourceStart = mappedSourceStart / buffer.sampleRate;
     const sourceEnd = Math.min(buffer.length, mappedSourceEnd) / buffer.sampleRate;
-    let pausedOffset = this.pausedLocalOffsets.get(clipId);
-    // Replaying after the clip already reached its end starts from its source
-    // beginning. A paused clip before the end retains its sample offset.
-    if (pausedOffset !== undefined && pausedOffset >= sourceEnd) {
-      pausedOffset = undefined;
-      this.pausedLocalOffsets.delete(clipId);
-    }
-
-    const resumeTimelinePosition = pausedOffset === undefined
-      ? clip.startTime
-      : clip.startTime + (pausedOffset - sourceStart);
+    // The first clip establishes the master timeline origin. Every later
+    // clip must map its source offset from that same timeline position.
+    // Never restart a clip at its private source beginning when joining playback.
+    const resumeTimelinePosition = clip.startTime;
     if (this.mode === null) {
       this.mode = "clip";
       this.duration = this.getArrangementDuration();
@@ -1457,13 +1450,9 @@ class AudioEngine {
     this.activeClipIds.add(clipId);
 
     const position = this.getPosition();
-    // A clip-button press is an independent audition: start this clip at its
-    // own source offset without stopping or rescheduling any existing source.
-    // The shared project clock still advances every clip's playhead together;
-    // clipLocalPlaybackStartPositions records this source's clock origin.
     const targetPosition = this.getPositionAtContextTime(scheduleAt);
-    const scheduleMode = "clip-local" as const;
-    this.localPlaybackClipIds.add(clipId);
+    const scheduleMode = "timeline" as const;
+    this.localPlaybackClipIds.delete(clipId);
 
     // If globally paused, remember this clip and defer its source until resume.
     if (this.globallyPaused) {
@@ -1509,16 +1498,6 @@ class AudioEngine {
     this.advanceClipGeneration(clipId);
     this.pendingClipRequests.delete(clipId);
     if (!this.activeClipIds.has(clipId) && !this.sources.has(clipId)) return;
-
-    if (this.localPlaybackClipIds.has(clipId)) {
-      const offset = this.getCurrentSourceOffset(clipId);
-      const schedule = this.sourceSchedules.get(clipId);
-      if (schedule && offset < schedule.sourceEnd) {
-        this.pausedLocalOffsets.set(clipId, offset);
-      } else {
-        this.pausedLocalOffsets.delete(clipId);
-      }
-    }
 
     this.stopSource(clipId);
     this.activeClipIds.delete(clipId);
@@ -1613,14 +1592,6 @@ class AudioEngine {
 
     const pausePosition = this.freezeGroupClock();
     this.globallyPaused = true;
-
-    for (const clipId of this.localPlaybackClipIds) {
-      const offset = this.getCurrentSourceOffset(clipId);
-      const schedule = this.sourceSchedules.get(clipId);
-      if (schedule && offset < schedule.sourceEnd) {
-        this.pausedLocalOffsets.set(clipId, offset);
-      }
-    }
 
     this.generation++;
     if (this.groupClock) this.groupClock.playbackGeneration = this.generation;
