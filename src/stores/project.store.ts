@@ -394,22 +394,36 @@ export function setBackendChunkSchedule(
   jobId: string,
   boundaries: Array<{ index: number; bar_number: number | null; start_sample: number; end_sample: number; sample_rate: number }>,
 ) {
+  const sourceSampleRate = state.audio?.sampleRate;
+  if (!Number.isSafeInteger(sourceSampleRate) || !sourceSampleRate) {
+    throw new Error("Cannot build the arrangement without the imported audio sample rate.");
+  }
+
   const sections: SeparationSection[] = boundaries.map((boundary) => {
+    if (!Number.isFinite(boundary.sample_rate) || boundary.sample_rate <= 0) {
+      throw new Error(`Backend returned an invalid sample rate for section ${boundary.index}.`);
+    }
+    // Backend frame counts are only a transport format. Convert their times
+    // into the original imported AudioBuffer's sample coordinate system.
+    const startTime = boundary.start_sample / boundary.sample_rate;
+    const endTime = boundary.end_sample / boundary.sample_rate;
+    const startSample = Math.round(startTime * sourceSampleRate);
+    const endSample = Math.round(endTime * sourceSampleRate);
     const id = `${jobId.replaceAll("-", "")}-${String(boundary.index).padStart(6, "0")}`;
     return {
       id,
       index: boundary.index,
       startBar: boundary.bar_number ?? 0,
       endBar: boundary.bar_number === null ? 0 : boundary.bar_number + 1,
-      startTime: boundary.start_sample / boundary.sample_rate,
-      endTime: boundary.end_sample / boundary.sample_rate,
-      startSample: boundary.start_sample,
-      endSample: boundary.end_sample,
-      processStartSample: boundary.start_sample,
-      processEndSample: boundary.end_sample,
+      startTime: startSample / sourceSampleRate,
+      endTime: endSample / sourceSampleRate,
+      startSample,
+      endSample,
+      processStartSample: startSample,
+      processEndSample: endSample,
       trimStartSample: 0,
       trimEndSample: 0,
-      duration: (boundary.end_sample - boundary.start_sample) / boundary.sample_rate,
+      duration: (endSample - startSample) / sourceSampleRate,
       chunkIds: [id],
       kind: boundary.bar_number === null ? "pickup" : "bars",
     };
@@ -455,16 +469,36 @@ export function setMasterTimelineSections(
   sections: SeparationSection[],
   completedSections: SeparatedSection[],
 ) {
+  const sampleRate = state.audio?.sampleRate;
+  if (!Number.isSafeInteger(sampleRate) || !sampleRate) {
+    throw new Error("Cannot establish a master timeline without the imported audio sample rate.");
+  }
+
+  // The imported source AudioBuffer defines the only project-frame clock.
+  // Rebase all backend section frame coordinates from their seconds onto it.
+  const normalizeSection = (section: SeparationSection): SeparationSection => ({
+    ...section,
+    startSample: Math.round(section.startTime * sampleRate),
+    endSample: Math.round(section.endTime * sampleRate),
+    processStartSample: Math.round((section.processStartSample / (completedSections.find((item) => item.id === section.id)?.sampleRate ?? sampleRate)) * sampleRate),
+    processEndSample: Math.round((section.processEndSample / (completedSections.find((item) => item.id === section.id)?.sampleRate ?? sampleRate)) * sampleRate),
+    trimStartSample: Math.round((section.trimStartSample / (completedSections.find((item) => item.id === section.id)?.sampleRate ?? sampleRate)) * sampleRate),
+    trimEndSample: Math.round((section.trimEndSample / (completedSections.find((item) => item.id === section.id)?.sampleRate ?? sampleRate)) * sampleRate),
+    duration: section.endTime - section.startTime,
+  });
+  const normalizedSections = sections.map(normalizeSection);
+  const normalizedCompleted = completedSections.map((section) => ({
+    ...section,
+    startSample: Math.round(section.startTime * sampleRate),
+    endSample: Math.round(section.endTime * sampleRate),
+    sampleRate,
+  }));
   const completedById = Object.fromEntries(
-    completedSections.map((section) => [section.id, section]),
+    normalizedCompleted.map((section) => [section.id, section]),
   );
   const sectionProgress = Object.fromEntries(
-    sections.map((section) => [section.id, 100]),
+    normalizedSections.map((section) => [section.id, 100]),
   );
-  const sampleRate = completedSections[0]?.sampleRate;
-  if (!sampleRate) {
-    throw new Error("Cannot establish a master timeline without a sample rate.");
-  }
 
   const durationSample = Math.round(analysis.duration * sampleRate);
   const bars = analysis.bars.map((bar, index) => ({
@@ -497,7 +531,7 @@ export function setMasterTimelineSections(
       modelVersion: null,
       inputStem: "drums",
     },
-    sections,
+    sections: normalizedSections,
     completedSections: completedById,
     sectionProgress,
     sectionErrors: {},
