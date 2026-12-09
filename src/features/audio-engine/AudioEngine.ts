@@ -389,6 +389,16 @@ class AudioEngine {
     );
   }
 
+  /** A cross-stem peer means this is a mix, not an isolated stem audition. */
+  private hasOtherStemPeer(clipId: string): boolean {
+    const clip = getClipState().clips[clipId];
+    if (!clip) return false;
+    return [...this.activeClipIds].some((activeId) => {
+      const activeClip = getClipState().clips[activeId];
+      return activeId !== clipId && activeClip?.active && activeClip.stem !== clip.stem;
+    });
+  }
+
   private advanceClipGeneration(clipId: string): number {
     const generation = ++this.clipGenerationSequence;
     this.clipPlaybackGenerations.set(clipId, generation);
@@ -1454,6 +1464,7 @@ class AudioEngine {
     const scheduleAt = context.currentTime + 0.03;
     const joinedSharedGroup = this.hasSharedGroupPeer(clipId);
     const joinedSameStemGroup = this.hasSameStemPeer(clipId);
+    const joinedOtherStemGroup = this.hasOtherStemPeer(clipId);
     const buffer = this.getClipBuffer(clip);
     if (!buffer) return;
     const sourceRate = getProjectState().completedSections[clip.sectionId]?.sampleRate ?? buffer.sampleRate;
@@ -1488,7 +1499,7 @@ class AudioEngine {
     // clip on that stem from its own source start at one shared AudioContext
     // timestamp. This makes transient alignment audible instead of comparing
     // unrelated click times or arrangement positions.
-    if (joinedSameStemGroup && this.mode === "clip") {
+    if (joinedSameStemGroup && !joinedOtherStemGroup && this.mode === "clip") {
       this.synchronizedAuditionStem = clip.stem;
       const auditionClips = [...this.activeClipIds]
         .map((activeId) => getClipState().clips[activeId])
