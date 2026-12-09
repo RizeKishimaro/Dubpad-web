@@ -661,16 +661,3 @@
   text-align: left;
 }
 
-@keyframes dubpad-loading-opacity {
-  0%, 100% { opacity: 0.2; }
-  50% { opacity: 0.5; }
-}
-
-
-@media (prefers-reduced-motion: reduce) {
-  .arrangement-grid.is-loading-preview .arrangement-loading-cell {
-    animation: none;
-    opacity: 0.35;
-  }
-}
-
