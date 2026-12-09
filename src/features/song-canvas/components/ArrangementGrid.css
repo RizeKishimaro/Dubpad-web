@@ -35,29 +35,10 @@
   position: relative;
   isolation: isolate;
   overflow: hidden;
-  background-color: var(--loading-lane-tint);
+  background-color: #fffdf7;
   background-image: url("../assets/grid-tile.svg");
   background-size: 45px 45px;
   background-repeat: repeat;
-}
-
-/* Loading lanes stay static; the Figma reference animates each
-   individual not-started row rather than drawing a lane-wide progress line. */
-
-.arrangement-grid.is-processing .arrangement-track--drums {
-  --loading-lane-tint: rgba(235, 112, 91, 0.28);
-}
-
-.arrangement-grid.is-processing .arrangement-track--bass {
-  --loading-lane-tint: rgba(87, 133, 220, 0.25);
-}
-
-.arrangement-grid.is-processing .arrangement-track--other {
-  --loading-lane-tint: rgba(225, 116, 166, 0.43);
-}
-
-.arrangement-grid.is-processing .arrangement-track--vocals {
-  --loading-lane-tint: rgba(103, 199, 151, 0.43);
 }
 
 /* Keep the loading canvas clean; validated real clips replace this state. */
@@ -617,63 +598,43 @@
 
 
 /* Figma: Desktop - Loading (962:123151)
-   Not-started rows pulse opacity independently on a 2.4s loop.
-   A 168ms phase offset between rows reproduces the reference timing. */
-.arrangement-grid.is-loading-preview {
-  min-height: calc(22 * var(--canvas-grid-size));
-  overflow: visible;
-}
-
-.arrangement-grid.is-loading-preview .arrangement-loading-cell {
+   Each unfinished row is a 179 × 44px stem-coloured placeholder.
+   Opacity pulses between 50% and 20%; phase is staggered by row and track. */
+.arrangement-grid.is-processing .arrangement-loading-cell {
   position: absolute;
   top: 1px;
   left: 0;
   display: block;
-  height: calc(var(--canvas-grid-size) - 2px);
-  border: 1px solid #1a1a1a;
-  background: var(--loading-base, #fffff9);
-  opacity: 0.2;
-  animation: dubpad-loading-opacity 2.4s linear infinite;
+  width: 179px;
+  height: 44px;
+  box-sizing: border-box;
+  border: 0;
+  background: var(--loading-stem-color);
+  opacity: 0.5;
+  animation: dubpad-loading-opacity 1.2s ease-in-out infinite alternate;
   animation-delay: var(--loading-delay, 0s);
   pointer-events: none;
 }
 
-.arrangement-grid.is-loading-preview .arrangement-loading-cell > span {
+.arrangement-grid.is-processing .arrangement-loading-cell > span {
   display: none;
 }
 
-.arrangement-grid.is-loading-preview .arrangement-loading-cell--drums,
-.arrangement-grid.is-loading-preview .arrangement-loading-cell--bass {
-  width: 100%;
+.arrangement-loading-cell--drums { --loading-stem-color: #e64b32; }
+.arrangement-loading-cell--bass { --loading-stem-color: #2868e8; }
+.arrangement-loading-cell--other { --loading-stem-color: #e44d9b; }
+.arrangement-loading-cell--vocals { --loading-stem-color: #159b6a; }
+
+@keyframes dubpad-loading-opacity {
+  from { opacity: 0.5; }
+  to { opacity: 0.2; }
 }
 
-.arrangement-grid.is-loading-preview .arrangement-loading-cell--drums {
-  --loading-base: #fff4ee;
-  border-color: #1a1a1a;
-}
-
-.arrangement-grid.is-loading-preview .arrangement-loading-cell--bass {
-  --loading-base: #edf5ff;
-  border-color: #1a1a1a;
-}
-
-.arrangement-grid.is-loading-preview .arrangement-loading-cell--other {
-  width: 100%;
-  border-color: transparent;
-  --loading-base: #e663b6;
-}
-
-.arrangement-grid.is-loading-preview .arrangement-loading-cell--vocals {
-  width: 100%;
-  border-color: transparent;
-  --loading-base: #159966;
-}
-
-/* The reference shows empty drum rows and bass lanes finishing earlier. */
-.arrangement-grid.is-loading-preview .arrangement-track--drums .arrangement-row:nth-child(2) .arrangement-loading-cell,
-.arrangement-grid.is-loading-preview .arrangement-track--drums .arrangement-row:nth-child(14) .arrangement-loading-cell,
-.arrangement-grid.is-loading-preview .arrangement-track--bass .arrangement-row:nth-child(n + 12) .arrangement-loading-cell {
-  display: none;
+@media (prefers-reduced-motion: reduce) {
+  .arrangement-grid.is-processing .arrangement-loading-cell {
+    animation: none;
+    opacity: 0.35;
+  }
 }
 
 .arrangement-grid.is-loading-preview .arrangement-loading-footer {
@@ -713,93 +674,3 @@
   }
 }
 
-/* Loading preview: tint each 180px track lane for its full height.
-   Keep the 45px inter-lane gutters transparent so the cream canvas shows
-   through between columns, matching the timeline layout. The grid tile is
-   layered above the tints and remains visible in both lanes and gutters. */
-.arrangement-grid.is-processing .arrangement-grid__columns {
-  background:
-    url("../assets/grid-tile.svg") 0 0 / 45px 45px repeat,
-    linear-gradient(
-      to right,
-      rgba(235, 112, 91, 0.28) 0 180px,
-      transparent 180px 225px,
-      rgba(87, 133, 220, 0.25) 225px 405px,
-      transparent 405px 450px,
-      rgba(225, 116, 166, 0.43) 450px 630px,
-      transparent 630px 675px,
-      rgba(103, 199, 151, 0.43) 675px 855px
-    );
-}
-
-.arrangement-grid.is-processing .arrangement-track {
-  background: transparent;
-  background-image: none;
-}
-
-/* Each timeline row gets its own soft color-cloud pass. The stronger
-   translucent glow is staggered row-by-row, so the lanes feel alive rather
-   than showing one large synchronized sweep across the whole canvas. */
-.arrangement-grid.is-processing .arrangement-row {
-  isolation: isolate;
-  overflow: hidden;
-}
-
-.arrangement-grid.is-processing .arrangement-row::before {
-  content: "";
-  position: absolute;
-  z-index: 0;
-  top: -55%;
-  left: -18%;
-  width: 136%;
-  height: 210%;
-  pointer-events: none;
-  opacity: 0;
-  filter: blur(13px);
-  background: radial-gradient(
-    ellipse 58% 44% at 50% 50%,
-    rgba(255, 255, 255, 0.52) 0%,
-    rgba(255, 255, 255, 0.34) 38%,
-    rgba(255, 255, 255, 0.13) 68%,
-    transparent 100%
-  );
-  animation: dubpad-row-cloud-flow 2.9s ease-in-out infinite;
-  animation-delay: var(--row-flow-delay, 0s);
-}
-
-.arrangement-grid.is-processing .arrangement-row > * {
-  position: relative;
-  z-index: 1;
-}
-
-@keyframes dubpad-row-cloud-flow {
-  0% {
-    opacity: 0;
-    transform: translate3d(0, -28%, 0) scale(0.92);
-  }
-  28% {
-    opacity: 0.9;
-  }
-  55% {
-    opacity: 0.72;
-    transform: translate3d(0, 0, 0) scale(1.08);
-  }
-  100% {
-    opacity: 0;
-    transform: translate3d(0, 32%, 0) scale(0.96);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .arrangement-grid.is-processing .arrangement-row::before {
-    animation: none;
-    opacity: 0.32;
-    transform: none;
-  }
-}
-
-/* The continuous lane tints replace individual loading cells, removing
-   the row-by-row pulse stripes while keeping the normal row layout intact. */
-.arrangement-grid.is-processing .arrangement-loading-cell {
-  display: none;
-}
