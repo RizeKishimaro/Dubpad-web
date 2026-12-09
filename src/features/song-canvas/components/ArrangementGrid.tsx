@@ -231,6 +231,7 @@ function ClipControls({
 function ClipPlayhead({ clip, transport }: { clip: AudioClip; transport: TransportState }) {
   const element = useRef<HTMLDivElement>(null);
   const clipWidth = useRef(0);
+  const [hasPlayed, setHasPlayed] = useState(false);
   const isInPlaybackSession = transport.playingClipIds.includes(clip.id);
   const clipDuration = clip.endTime - clip.startTime;
   // A synchronized same-stem audition is one shared playback session. Keep
@@ -245,6 +246,10 @@ function ClipPlayhead({ clip, transport }: { clip: AudioClip; transport: Transpo
 
   useEffect(() => {
     if (!visible) return;
+    // Keep the final playhead position mounted after a non-looping source ends.
+    // The transport clears playingClipIds/mode on completion, but the clip UI
+    // should retain the last rendered position until the next playback.
+    setHasPlayed(true);
     const renderPosition = (position: number) => {
       const playhead = element.current;
       if (!playhead) return;
@@ -277,7 +282,7 @@ function ClipPlayhead({ clip, transport }: { clip: AudioClip; transport: Transpo
     };
   }, [clip.startTime, clipDuration, clip.loopEnabled, visible, isSynchronizedClipAudition]);
 
-  return visible
+  return visible || hasPlayed
     ? <div ref={element} className="arrangement-clip__playhead" />
     : null;
 }
