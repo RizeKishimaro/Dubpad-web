@@ -364,7 +364,18 @@ class AudioEngine {
     return position;
   }
 
+  /** Any active stem joins the same project transport clock. */
   private hasSharedGroupPeer(clipId: string): boolean {
+    const clip = getClipState().clips[clipId];
+    if (!clip) return false;
+    return [...this.activeClipIds].some((activeId) => {
+      const activeClip = getClipState().clips[activeId];
+      return activeId !== clipId && activeClip?.active;
+    });
+  }
+
+  /** Same-stem peers use the dedicated synchronized source-start audition. */
+  private hasSameStemPeer(clipId: string): boolean {
     const clip = getClipState().clips[clipId];
     if (!clip) return false;
     return [...this.activeClipIds].some((activeId) => {
@@ -1442,6 +1453,7 @@ class AudioEngine {
 
     const scheduleAt = context.currentTime + 0.03;
     const joinedSharedGroup = this.hasSharedGroupPeer(clipId);
+    const joinedSameStemGroup = this.hasSameStemPeer(clipId);
     const buffer = this.getClipBuffer(clip);
     if (!buffer) return;
     const sourceRate = getProjectState().completedSections[clip.sectionId]?.sampleRate ?? buffer.sampleRate;
@@ -1476,7 +1488,7 @@ class AudioEngine {
     // clip on that stem from its own source start at one shared AudioContext
     // timestamp. This makes transient alignment audible instead of comparing
     // unrelated click times or arrangement positions.
-    if (joinedSharedGroup && this.mode === "clip") {
+    if (joinedSameStemGroup && this.mode === "clip") {
       this.synchronizedAuditionStem = clip.stem;
       const auditionClips = [...this.activeClipIds]
         .map((activeId) => getClipState().clips[activeId])
@@ -1530,11 +1542,11 @@ class AudioEngine {
     // scheduleClip() wraps its mapped source offset into [sourceStart, sourceEnd),
     // so every stem reaches the same loop phase instead of restarting on its
     // own click time. Non-looping clips still replay locally after their end.
-    const outsideClip = targetPosition < clip.startTime || targetPosition >= clip.endTime;
-    const shouldReplayLocally = outsideClip && !clip.loopEnabled;
-    const scheduleMode = !joinedSharedGroup || shouldReplayLocally
-      ? "clip-local"
-      : "timeline";
+    // Once another stem is active, this clip must join the existing master
+    // timeline. Never fall back to a per-clip clock just because its own
+    // arrangement range is outside the current playhead; an out-of-range
+    // non-looping clip simply has no source at this timeline position.
+    const scheduleMode = joinedSharedGroup ? "timeline" : "clip-local";
     if (scheduleMode === "clip-local") this.localPlaybackClipIds.add(clipId);
     else this.localPlaybackClipIds.delete(clipId);
 
