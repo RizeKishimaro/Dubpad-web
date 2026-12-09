@@ -467,8 +467,22 @@
   left: calc(50% + 22px);
 }
 
+/* When Link is available, centre all four 20px controls as one group.
+   The previous asymmetric offsets pushed Link beyond the clip's right edge. */
+.arrangement-clip__controls:has(.clip-control--link) .clip-control--cut {
+  left: calc(50% - 33px);
+}
+
+.arrangement-clip__controls:has(.clip-control--link) .clip-control--play {
+  left: calc(50% - 11px);
+}
+
+.arrangement-clip__controls:has(.clip-control--link) .clip-control--loop {
+  left: calc(50% + 11px);
+}
+
 .arrangement-clip__controls .clip-control--link {
-  left: calc(50% + 44px);
+  left: calc(50% + 33px);
 }
 
 /* Bars too narrow for the row fall back to a compact grid, same order. */
