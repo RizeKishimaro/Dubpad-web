@@ -267,9 +267,12 @@ function ClipPlayhead({ clip, transport }: { clip: AudioClip; transport: Transpo
       if (hasPlayed && !currentTransport.isPlaying && !currentTransport.isPaused &&
         currentTransport.mode === null) return;
 
+      const localPlaybackStart = transport.clipLocalPlaybackStartPositions[clip.id];
       const elapsed = isSynchronizedClipAudition
         ? position
-        : position - clip.startTime;
+        : transport.mode === "clip" && localPlaybackStart !== undefined
+          ? position - localPlaybackStart
+          : position - clip.startTime;
       // A looping clip remains in range after its first pass. Hide only
       // before its start, or after the end of a non-looping clip.
       if (!isSynchronizedClipAudition &&
@@ -297,7 +300,7 @@ function ClipPlayhead({ clip, transport }: { clip: AudioClip; transport: Transpo
       unregister();
       resizeObserver?.disconnect();
     };
-  }, [clip.startTime, clipDuration, clip.loopEnabled, visible, isSynchronizedClipAudition, hasPlayed]);
+  }, [clip.startTime, clipDuration, clip.loopEnabled, visible, isSynchronizedClipAudition, hasPlayed, transport.mode, transport.clipLocalPlaybackStartPositions[clip.id]]);
 
   return visible || hasPlayed
     ? <div ref={element} className="arrangement-clip__playhead" />
