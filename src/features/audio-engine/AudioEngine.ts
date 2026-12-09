@@ -1429,12 +1429,6 @@ class AudioEngine {
     const scheduleAt = context.currentTime + 0.03;
     const buffer = this.getClipBuffer(clip);
     if (!buffer) return;
-    const sourceRate = getProjectState().completedSections[clip.sectionId]?.sampleRate ?? buffer.sampleRate;
-    const mappedSourceStart = mapSourceSampleRate(clip.sourceStartSample, sourceRate, buffer.sampleRate);
-    const mappedSourceEnd = mapSourceSampleRate(clip.sourceEndSample, sourceRate, buffer.sampleRate);
-    if (mappedSourceStart === null || mappedSourceEnd === null) return;
-    const sourceStart = mappedSourceStart / buffer.sampleRate;
-    const sourceEnd = Math.min(buffer.length, mappedSourceEnd) / buffer.sampleRate;
     // The first clip establishes the master timeline origin. Every later
     // clip must map its source offset from that same timeline position.
     // Never restart a clip at its private source beginning when joining playback.
@@ -1483,7 +1477,7 @@ class AudioEngine {
       scheduleAt,
       this.generation,
       scheduleMode,
-      pausedOffset,
+      undefined,
       { requestStartedAtMs, resumeDurationMs },
     );
     this.pausedLocalOffsets.delete(clipId);
