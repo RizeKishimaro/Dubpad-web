@@ -363,8 +363,12 @@ class AudioEngine {
   }
 
   private hasSharedGroupPeer(clipId: string): boolean {
-    return [...this.activeClipIds].some((activeId) => activeId !== clipId &&
-      getClipState().clips[activeId]?.active);
+    const clip = getClipState().clips[clipId];
+    if (!clip) return false;
+    return [...this.activeClipIds].some((activeId) => {
+      const activeClip = getClipState().clips[activeId];
+      return activeId !== clipId && activeClip?.active && activeClip.stem === clip.stem;
+    });
   }
 
   private advanceClipGeneration(clipId: string): number {
@@ -1436,6 +1440,51 @@ class AudioEngine {
 
     this.activeClipIds.add(clipId);
     if (!joinedSharedGroup) this.localPlaybackClipIds.add(clipId);
+
+    // Same-stem clip audition is a comparison workflow: restart every active
+    // clip on that stem from its own source start at one shared AudioContext
+    // timestamp. This makes transient alignment audible instead of comparing
+    // unrelated click times or arrangement positions.
+    if (joinedSharedGroup && this.mode === "clip") {
+      const auditionClips = [...this.activeClipIds]
+        .map((activeId) => getClipState().clips[activeId])
+        .filter((activeClip): activeClip is AudioClip =>
+          Boolean(activeClip?.active && activeClip.stem === clip.stem)
+        );
+      const sharedStartAt = context.currentTime + 0.05;
+
+      for (const auditionClip of auditionClips) {
+        this.stopSource(auditionClip.id);
+        this.localPlaybackClipIds.add(auditionClip.id);
+        this.pausedLocalOffsets.delete(auditionClip.id);
+      }
+
+      this.beginTimeline(0, sharedStartAt);
+      for (const auditionClip of auditionClips) {
+        const auditionBuffer = this.getClipBuffer(auditionClip);
+        if (!auditionBuffer) continue;
+        const auditionSourceRate = getProjectState().completedSections[auditionClip.sectionId]?.sampleRate ??
+          auditionBuffer.sampleRate;
+        const auditionSourceStart = mapSourceSampleRate(
+          auditionClip.sourceStartSample,
+          auditionSourceRate,
+          auditionBuffer.sampleRate,
+        );
+        if (auditionSourceStart === null) continue;
+        this.scheduleClip(
+          auditionClip,
+          auditionClip.startTime,
+          sharedStartAt,
+          this.generation,
+          "clip-local",
+          auditionSourceStart / auditionBuffer.sampleRate,
+        );
+      }
+
+      this.syncTransport();
+      this.startClock();
+      return;
+    }
 
     const position = this.getPosition();
     const targetPosition = this.globallyPaused
