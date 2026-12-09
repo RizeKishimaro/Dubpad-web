@@ -233,13 +233,15 @@ function ClipPlayhead({ clip, transport }: { clip: AudioClip; transport: Transpo
   const clipWidth = useRef(0);
   const isInPlaybackSession = transport.playingClipIds.includes(clip.id);
   const clipDuration = clip.endTime - clip.startTime;
-  const visible = isInPlaybackSession &&
-    (transport.isPlaying || transport.isPaused) && clipDuration > 0;
-  // Same-stem audition starts every selected clip from its own source start
-  // on one shared clock, so its playheads advance from zero independently of
-  // each clip's arrangement position.
+  // A synchronized same-stem audition is one shared playback session. Keep
+  // every clip playhead on that stem mounted while the session is active,
+  // even if an individual clip is stopped or reaches its own end first.
   const isSynchronizedClipAudition =
-    transport.mode === "clip" && transport.synchronizedAuditionStem === clip.stem;
+    transport.mode === "clip" &&
+    transport.synchronizedAuditionStem === clip.stem &&
+    transport.playingClipIds.length > 0;
+  const visible = (isInPlaybackSession || isSynchronizedClipAudition) &&
+    (transport.isPlaying || transport.isPaused) && clipDuration > 0;
 
   useEffect(() => {
     if (!visible) return;
@@ -249,14 +251,15 @@ function ClipPlayhead({ clip, transport }: { clip: AudioClip; transport: Transpo
       const elapsed = isSynchronizedClipAudition
         ? position
         : position - clip.startTime;
-      const inClip = elapsed >= 0 && (clip.loopEnabled || elapsed <= clipDuration);
-      if (!inClip) {
+      if (!isSynchronizedClipAudition && (elapsed < 0 || elapsed > clipDuration)) {
         playhead.style.opacity = "0";
         return;
       }
+      // In a synchronized audition, keep the playhead parked at the clip end
+      // rather than disappearing when a shorter clip finishes before its peers.
       const progress = clip.loopEnabled
         ? (elapsed % clipDuration) / clipDuration
-        : Math.min(1, elapsed / clipDuration);
+        : Math.max(0, Math.min(1, elapsed / clipDuration));
       playhead.style.opacity = "1";
       playhead.style.transform = `translate3d(${progress * clipWidth.current}px, 0, 0)`;
     };
