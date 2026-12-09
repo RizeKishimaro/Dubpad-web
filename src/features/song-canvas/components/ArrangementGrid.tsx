@@ -239,7 +239,7 @@ function ClipPlayhead({ clip, transport }: { clip: AudioClip; transport: Transpo
   // on one shared clock, so its playheads advance from zero independently of
   // each clip's arrangement position.
   const isSynchronizedClipAudition =
-    transport.mode === "clip" && transport.playingClipIds.length > 1;
+    transport.mode === "clip" && transport.synchronizedAuditionStem === clip.stem;
 
   useEffect(() => {
     if (!visible) return;
