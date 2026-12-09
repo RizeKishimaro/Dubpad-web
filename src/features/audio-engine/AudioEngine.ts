@@ -70,6 +70,7 @@ class AudioEngine {
   private sectionRetryAt = new Map<string, number>();
   private sectionRetryCount = new Map<string, number>();
   private localPlaybackClipIds = new Set<string>();
+  private synchronizedAuditionStem: StemName | null = null;
   private pausedLocalOffsets = new Map<string, number>();
   private mutedStems = new Set<StemName>();
   private soloedStems = new Set<StemName>();
@@ -298,11 +299,10 @@ class AudioEngine {
     let outputContextTime: number;
 
     if (hasOutputTimestamp) {
-      const elapsedSinceOutputTimestamp = Math.max(
-        0,
-        (performance.now() - outputTimestamp.performanceTime) / 1000,
-      );
-      outputContextTime = outputTimestamp.contextTime + elapsedSinceOutputTimestamp;
+      // Use the latest timestamp that the browser reports as reaching the
+      // output device. Extrapolating it with performance.now() can move the
+      // visual clock ahead when a browser/device returns a delayed timestamp.
+      outputContextTime = outputTimestamp.contextTime;
     } else {
       const baseLatency = Number.isFinite(context.baseLatency)
         ? Math.max(0, context.baseLatency)
@@ -368,7 +368,12 @@ class AudioEngine {
     return [...this.activeClipIds].some((activeId) => {
       const activeClip = getClipState().clips[activeId];
       return activeId !== clipId && activeClip?.active && activeClip.stem === clip.stem;
-    });
+    }) || (
+      this.synchronizedAuditionStem === clip.stem &&
+      [...this.activeClipIds].some((activeId) =>
+        getClipState().clips[activeId]?.stem === clip.stem
+      )
+    );
   }
 
   private advanceClipGeneration(clipId: string): number {
@@ -1086,6 +1091,12 @@ class AudioEngine {
     // armed for arrangement playback or waiting on a remote segment download.
     const playingClipIds = [...this.sources.keys()];
 
+    const synchronizedStemStillActive = this.synchronizedAuditionStem !== null &&
+      [...this.activeClipIds].some((clipId) =>
+        getClipState().clips[clipId]?.stem === this.synchronizedAuditionStem
+      );
+    if (!synchronizedStemStillActive) this.synchronizedAuditionStem = null;
+
     updateTransport({
       isPlaying: this.sources.size > 0 && !this.globallyPaused,
       isBuffering: this.mode === "arrangement" && this.activeClipIds.size > 0 && this.sources.size === 0 && !this.globallyPaused,
@@ -1095,9 +1106,11 @@ class AudioEngine {
       currentTime: this.getAudiblePosition(),
       mode: this.mode,
       duration: this.duration,
+      synchronizedAuditionStem: this.synchronizedAuditionStem,
     });
 
     if (this.activeClipIds.size === 0) {
+      this.synchronizedAuditionStem = null;
       this.cancelClock();
       this.mode = null;
       this.globallyPaused = false;
@@ -1109,6 +1122,7 @@ class AudioEngine {
         mode: null,
         activeClipId: null,
         playingClipIds: [],
+        synchronizedAuditionStem: null,
       });
     }
   }
@@ -1446,6 +1460,7 @@ class AudioEngine {
     // timestamp. This makes transient alignment audible instead of comparing
     // unrelated click times or arrangement positions.
     if (joinedSharedGroup && this.mode === "clip") {
+      this.synchronizedAuditionStem = clip.stem;
       const auditionClips = [...this.activeClipIds]
         .map((activeId) => getClipState().clips[activeId])
         .filter((activeClip): activeClip is AudioClip =>
@@ -1597,6 +1612,7 @@ class AudioEngine {
 
     this.stop();
     this.localPlaybackClipIds.clear();
+    this.synchronizedAuditionStem = null;
     this.pausedLocalOffsets.clear();
 
     this.mode = "arrangement";
@@ -1804,6 +1820,7 @@ class AudioEngine {
     this.cancelClock();
     this.stopAllSources();
     this.localPlaybackClipIds.clear();
+    this.synchronizedAuditionStem = null;
     this.pausedLocalOffsets.clear();
 
     this.activeClipIds.clear();
