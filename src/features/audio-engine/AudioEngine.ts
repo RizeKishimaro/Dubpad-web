@@ -364,20 +364,6 @@ class AudioEngine {
     return position;
   }
 
-  private hasSharedGroupPeer(clipId: string): boolean {
-    const clip = getClipState().clips[clipId];
-    if (!clip) return false;
-    return [...this.activeClipIds].some((activeId) => {
-      const activeClip = getClipState().clips[activeId];
-      return activeId !== clipId && activeClip?.active && activeClip.stem === clip.stem;
-    }) || (
-      this.synchronizedAuditionStem === clip.stem &&
-      [...this.activeClipIds].some((activeId) =>
-        getClipState().clips[activeId]?.stem === clip.stem
-      )
-    );
-  }
-
   private advanceClipGeneration(clipId: string): number {
     const generation = ++this.clipGenerationSequence;
     this.clipPlaybackGenerations.set(clipId, generation);
@@ -755,11 +741,12 @@ class AudioEngine {
         !this.isCurrentClipGeneration(clip.id, clipGeneration) ||
         this.sources.has(clip.id) || !getClipState().clips[clip.id]?.active) return;
       const context = getAudioContext();
-      if (scheduleMode === "timeline" && this.mode === "arrangement" &&
+      if (scheduleMode === "timeline" &&
         generation === this.generation && !this.globallyPaused) {
-        // Rebase late network/decode completion onto the ONE arrangement clock.
-        // Never add each clip's private load duration to its start time: that
-        // makes every stem drift by a different amount.
+        // Rebase late network/decode completion onto the ONE shared clock in
+        // both arrangement playback and clip audition. A stale AudioContext
+        // startAt paired with an advanced timelinePosition can make a newly
+        // joined stem start at the wrong source offset (or be skipped).
         startAt = context.currentTime + 0.03;
         timelinePosition = this.getPositionAtContextTime(startAt);
       } else {
@@ -1441,26 +1428,12 @@ class AudioEngine {
     if (!clip?.active || !this.getClipBuffer(clip)) return;
 
     const scheduleAt = context.currentTime + 0.03;
-    const joinedSharedGroup = this.hasSharedGroupPeer(clipId);
     const buffer = this.getClipBuffer(clip);
     if (!buffer) return;
-    const sourceRate = getProjectState().completedSections[clip.sectionId]?.sampleRate ?? buffer.sampleRate;
-    const mappedSourceStart = mapSourceSampleRate(clip.sourceStartSample, sourceRate, buffer.sampleRate);
-    const mappedSourceEnd = mapSourceSampleRate(clip.sourceEndSample, sourceRate, buffer.sampleRate);
-    if (mappedSourceStart === null || mappedSourceEnd === null) return;
-    const sourceStart = mappedSourceStart / buffer.sampleRate;
-    const sourceEnd = Math.min(buffer.length, mappedSourceEnd) / buffer.sampleRate;
-    let pausedOffset = joinedSharedGroup ? undefined : this.pausedLocalOffsets.get(clipId);
-    // Replaying after the clip already reached its end starts from its source
-    // beginning. A paused clip before the end retains its sample offset.
-    if (pausedOffset !== undefined && pausedOffset >= sourceEnd) {
-      pausedOffset = undefined;
-      this.pausedLocalOffsets.delete(clipId);
-    }
-
-    const resumeTimelinePosition = pausedOffset === undefined
-      ? clip.startTime
-      : clip.startTime + (pausedOffset - sourceStart);
+    // The first clip establishes the master timeline origin. Every later
+    // clip must map its source offset from that same timeline position.
+    // Never restart a clip at its private source beginning when joining playback.
+    const resumeTimelinePosition = clip.startTime;
     if (this.mode === null) {
       this.mode = "clip";
       this.duration = this.getArrangementDuration();
@@ -1470,73 +1443,11 @@ class AudioEngine {
     }
 
     this.activeClipIds.add(clipId);
-    if (!joinedSharedGroup) this.localPlaybackClipIds.add(clipId);
-
-    // Same-stem clip audition is a comparison workflow: restart every active
-    // clip on that stem from its own source start at one shared AudioContext
-    // timestamp. This makes transient alignment audible instead of comparing
-    // unrelated click times or arrangement positions.
-    if (joinedSharedGroup && this.mode === "clip") {
-      this.synchronizedAuditionStem = clip.stem;
-      const auditionClips = [...this.activeClipIds]
-        .map((activeId) => getClipState().clips[activeId])
-        .filter((activeClip): activeClip is AudioClip =>
-          Boolean(activeClip?.active && activeClip.stem === clip.stem)
-        );
-      this.synchronizedAuditionClipIds = new Set(auditionClips.map((auditionClip) => auditionClip.id));
-      const sharedStartAt = context.currentTime + 0.05;
-
-      for (const auditionClip of auditionClips) {
-        this.stopSource(auditionClip.id);
-        this.localPlaybackClipIds.add(auditionClip.id);
-        this.pausedLocalOffsets.delete(auditionClip.id);
-      }
-
-      this.beginTimeline(0, sharedStartAt);
-      for (const auditionClip of auditionClips) {
-        const auditionBuffer = this.getClipBuffer(auditionClip);
-        if (!auditionBuffer) continue;
-        const auditionSourceRate = getProjectState().completedSections[auditionClip.sectionId]?.sampleRate ??
-          auditionBuffer.sampleRate;
-        const auditionSourceStart = mapSourceSampleRate(
-          auditionClip.sourceStartSample,
-          auditionSourceRate,
-          auditionBuffer.sampleRate,
-        );
-        if (auditionSourceStart === null) continue;
-        this.scheduleClip(
-          auditionClip,
-          auditionClip.startTime,
-          sharedStartAt,
-          this.generation,
-          "clip-local",
-          auditionSourceStart / auditionBuffer.sampleRate,
-        );
-      }
-
-      this.syncTransport();
-      this.startClock();
-      return;
-    }
 
     const position = this.getPosition();
-    const targetPosition = this.globallyPaused
-      ? position
-      : joinedSharedGroup
-        ? this.getPositionAtContextTime(scheduleAt)
-        : resumeTimelinePosition;
-    // A looped stem that joins an already-playing group must stay on the
-    // shared timeline even when the playhead is beyond this clip's first pass.
-    // scheduleClip() wraps its mapped source offset into [sourceStart, sourceEnd),
-    // so every stem reaches the same loop phase instead of restarting on its
-    // own click time. Non-looping clips still replay locally after their end.
-    const outsideClip = targetPosition < clip.startTime || targetPosition >= clip.endTime;
-    const shouldReplayLocally = outsideClip && !clip.loopEnabled;
-    const scheduleMode = !joinedSharedGroup || shouldReplayLocally
-      ? "clip-local"
-      : "timeline";
-    if (scheduleMode === "clip-local") this.localPlaybackClipIds.add(clipId);
-    else this.localPlaybackClipIds.delete(clipId);
+    const targetPosition = this.getPositionAtContextTime(scheduleAt);
+    const scheduleMode = "timeline" as const;
+    this.localPlaybackClipIds.delete(clipId);
 
     // If globally paused, remember this clip and defer its source until resume.
     if (this.globallyPaused) {
@@ -1567,7 +1478,7 @@ class AudioEngine {
       scheduleAt,
       this.generation,
       scheduleMode,
-      pausedOffset,
+      undefined,
       { requestStartedAtMs, resumeDurationMs },
     );
     this.pausedLocalOffsets.delete(clipId);
@@ -1582,20 +1493,6 @@ class AudioEngine {
     this.advanceClipGeneration(clipId);
     this.pendingClipRequests.delete(clipId);
     if (!this.activeClipIds.has(clipId) && !this.sources.has(clipId)) return;
-
-    if (!this.hasSharedGroupPeer(clipId)) {
-      const offset = this.getCurrentSourceOffset(clipId);
-      const schedule = this.sourceSchedules.get(clipId);
-      if (schedule && offset < schedule.sourceEnd) {
-        this.pausedLocalOffsets.set(clipId, offset);
-        this.localPlaybackClipIds.add(clipId);
-      }
-      else this.pausedLocalOffsets.delete(clipId);
-    } else {
-      // A stem in a live split group never keeps a private resume offset.
-      this.pausedLocalOffsets.delete(clipId);
-      this.localPlaybackClipIds.delete(clipId);
-    }
 
     this.stopSource(clipId);
     this.activeClipIds.delete(clipId);
@@ -1690,15 +1587,6 @@ class AudioEngine {
 
     const pausePosition = this.freezeGroupClock();
     this.globallyPaused = true;
-
-    for (const clipId of this.localPlaybackClipIds) {
-      if (!this.hasSharedGroupPeer(clipId)) {
-        this.pausedLocalOffsets.set(clipId, this.getCurrentSourceOffset(clipId));
-      } else {
-        this.pausedLocalOffsets.delete(clipId);
-        this.localPlaybackClipIds.delete(clipId);
-      }
-    }
 
     this.generation++;
     if (this.groupClock) this.groupClock.playbackGeneration = this.generation;
