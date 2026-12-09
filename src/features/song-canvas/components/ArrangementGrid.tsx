@@ -555,12 +555,12 @@ function TrackColumn({
               className="arrangement-row"
               key={row}
             >
-              {processing && rowCount === 21 && rowClips.length === 0 && (
+              {processing && rowClips.length === 0 && (
                 <div
                   className={`arrangement-loading-cell arrangement-loading-cell--${type}`}
                   data-loading-row={row}
                   style={{
-                    "--loading-delay": `${(row - 1) * 0.168}s`,
+                    "--loading-delay": `${(type === "other" ? 0.864 : type === "vocals" ? 1.632 : 0) + (row - 1) * 0.168}s`,
                   } as CSSProperties}
                   aria-label={`${TRACK_LABELS[type]} stem processing`}
                   data-testid={`processing-track-${type}`}
@@ -692,7 +692,9 @@ export function ArrangementGrid({
     orderedSectionIds.map((sectionId, index) => [sectionId, index + 1]),
   );
   const isLoadingPreview = project.status === "separating" && activeClips.length === 0;
-  const rowCount = isLoadingPreview ? 21 : Math.max(1, orderedSectionIds.length);
+  const rowCount = project.status === "separating"
+    ? Math.max(21, orderedSectionIds.length)
+    : Math.max(1, orderedSectionIds.length);
 
   return (
     <section

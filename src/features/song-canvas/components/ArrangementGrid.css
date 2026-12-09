@@ -35,29 +35,10 @@
   position: relative;
   isolation: isolate;
   overflow: hidden;
-  background-color: var(--loading-lane-tint);
+  background-color: #fffdf7;
   background-image: url("../assets/grid-tile.svg");
   background-size: 45px 45px;
   background-repeat: repeat;
-}
-
-/* Loading lanes stay static; the Figma reference animates each
-   individual not-started row rather than drawing a lane-wide progress line. */
-
-.arrangement-grid.is-processing .arrangement-track--drums {
-  --loading-lane-tint: rgba(235, 112, 91, 0.28);
-}
-
-.arrangement-grid.is-processing .arrangement-track--bass {
-  --loading-lane-tint: rgba(87, 133, 220, 0.25);
-}
-
-.arrangement-grid.is-processing .arrangement-track--other {
-  --loading-lane-tint: rgba(225, 116, 166, 0.43);
-}
-
-.arrangement-grid.is-processing .arrangement-track--vocals {
-  --loading-lane-tint: rgba(103, 199, 151, 0.43);
 }
 
 /* Keep the loading canvas clean; validated real clips replace this state. */
@@ -631,63 +612,43 @@
 
 
 /* Figma: Desktop - Loading (962:123151)
-   Not-started rows pulse opacity independently on a 2.4s loop.
-   A 168ms phase offset between rows reproduces the reference timing. */
-.arrangement-grid.is-loading-preview {
-  min-height: calc(22 * var(--canvas-grid-size));
-  overflow: visible;
-}
-
-.arrangement-grid.is-loading-preview .arrangement-loading-cell {
+   Each unfinished row is a 179 × 44px stem-coloured placeholder.
+   Opacity pulses between 50% and 20%; phase is staggered by row and track. */
+.arrangement-grid.is-processing .arrangement-loading-cell {
   position: absolute;
   top: 1px;
   left: 0;
   display: block;
-  height: calc(var(--canvas-grid-size) - 2px);
-  border: 1px solid #1a1a1a;
-  background: var(--loading-base, #fffff9);
-  opacity: 0.2;
-  animation: dubpad-loading-opacity 2.4s linear infinite;
+  width: 179px;
+  height: 44px;
+  box-sizing: border-box;
+  border: 0;
+  background: var(--loading-stem-color);
+  opacity: 0.5;
+  animation: dubpad-loading-opacity 1.2s ease-in-out infinite alternate;
   animation-delay: var(--loading-delay, 0s);
   pointer-events: none;
 }
 
-.arrangement-grid.is-loading-preview .arrangement-loading-cell > span {
+.arrangement-grid.is-processing .arrangement-loading-cell > span {
   display: none;
 }
 
-.arrangement-grid.is-loading-preview .arrangement-loading-cell--drums,
-.arrangement-grid.is-loading-preview .arrangement-loading-cell--bass {
-  width: 100%;
+.arrangement-loading-cell--drums { --loading-stem-color: #e64b32; }
+.arrangement-loading-cell--bass { --loading-stem-color: #2868e8; }
+.arrangement-loading-cell--other { --loading-stem-color: #e44d9b; }
+.arrangement-loading-cell--vocals { --loading-stem-color: #159b6a; }
+
+@keyframes dubpad-loading-opacity {
+  from { opacity: 0.5; }
+  to { opacity: 0.2; }
 }
 
-.arrangement-grid.is-loading-preview .arrangement-loading-cell--drums {
-  --loading-base: #fff4ee;
-  border-color: #1a1a1a;
-}
-
-.arrangement-grid.is-loading-preview .arrangement-loading-cell--bass {
-  --loading-base: #edf5ff;
-  border-color: #1a1a1a;
-}
-
-.arrangement-grid.is-loading-preview .arrangement-loading-cell--other {
-  width: 100%;
-  border-color: transparent;
-  --loading-base: #e663b6;
-}
-
-.arrangement-grid.is-loading-preview .arrangement-loading-cell--vocals {
-  width: 100%;
-  border-color: transparent;
-  --loading-base: #159966;
-}
-
-/* The reference shows empty drum rows and bass lanes finishing earlier. */
-.arrangement-grid.is-loading-preview .arrangement-track--drums .arrangement-row:nth-child(2) .arrangement-loading-cell,
-.arrangement-grid.is-loading-preview .arrangement-track--drums .arrangement-row:nth-child(14) .arrangement-loading-cell,
-.arrangement-grid.is-loading-preview .arrangement-track--bass .arrangement-row:nth-child(n + 12) .arrangement-loading-cell {
-  display: none;
+@media (prefers-reduced-motion: reduce) {
+  .arrangement-grid.is-processing .arrangement-loading-cell {
+    animation: none;
+    opacity: 0.35;
+  }
 }
 
 .arrangement-grid.is-loading-preview .arrangement-loading-footer {
@@ -714,15 +675,3 @@
   text-align: left;
 }
 
-@keyframes dubpad-loading-opacity {
-  0%, 100% { opacity: 0.2; }
-  50% { opacity: 0.5; }
-}
-
-
-@media (prefers-reduced-motion: reduce) {
-  .arrangement-grid.is-loading-preview .arrangement-loading-cell {
-    animation: none;
-    opacity: 0.35;
-  }
-}
