@@ -797,8 +797,7 @@ class AudioEngine {
           reason: options?.reason ?? (full ? "full" : "audible"),
           partial: full ? 0 : 1,
           partCount: source.parts.length,
-          partsRequested: wanted.length,
-          bytesFetched,
+          partsRequested: wanted.length,          bytesFetched,
           queueMs: 0,
           fetchMs: 0,
           decodeMs: 0,
@@ -1476,9 +1475,20 @@ class AudioEngine {
       });
     }
     if (import.meta.env.DEV) {
+      const clock = this.groupClock;
+      const transportSampleRate = clock?.sampleRate ?? this.getTimelineSampleRate();
+      const anchorTimelinePosition = clock
+        ? clock.sourcePositionFrames / clock.sampleRate
+        : null;
       const activeStemSchedules = [...this.sourceSchedules].map(([activeClipId, schedule]) => {
         const activeClip = getClipState().clips[activeClipId];
         const activeBuffer = activeClip ? this.getClipBuffer(activeClip) : null;
+        const expectedContextTimeFromTransport = clock && anchorTimelinePosition !== null
+          ? clock.scheduledContextTime + schedule.timelinePositionAtStart - anchorTimelinePosition
+          : null;
+        const primaryDurationSeconds = schedule.loop
+          ? null
+          : Math.max(0, schedule.sourceEnd - schedule.sourceOffset) / schedule.playbackRate;
         return {
           clipId: activeClipId,
           stem: activeClip?.stem,
@@ -1486,22 +1496,60 @@ class AudioEngine {
           sampleRate: activeBuffer?.sampleRate ?? null,
           bufferFrames: activeBuffer?.length ?? null,
           scheduledContextTime: schedule.scheduledTime,
+          expectedContextTimeFromTransport,
+          transportMappingErrorMs: expectedContextTimeFromTransport === null
+            ? null
+            : (schedule.scheduledTime - expectedContextTimeFromTransport) * 1000,
           sourceOffsetSeconds: schedule.sourceOffset,
+          sourceEndSeconds: schedule.sourceEnd,
           timelinePositionAtStart: schedule.timelinePositionAtStart,
           playbackRate: schedule.playbackRate,
+          looping: schedule.loop,
+          estimatedPrimaryEndContextTime: primaryDurationSeconds === null
+            ? null
+            : schedule.scheduledTime + primaryDurationSeconds,
           generation: schedule.generation,
         };
       });
+      const sameTimelineStartGroups = new Map<number, typeof activeStemSchedules>();
+      for (const item of activeStemSchedules) {
+        const key = Math.round(item.timelinePositionAtStart * 1000);
+        const group = sameTimelineStartGroups.get(key) ?? [];
+        group.push(item);
+        sameTimelineStartGroups.set(key, group);
+      }
+      const synchronizedGroups = [...sameTimelineStartGroups.entries()]
+        .filter(([, items]) => items.length > 1)
+        .map(([timelineStartMs, items]) => ({
+          timelineStart: timelineStartMs / 1000,
+          stems: items.map((item) => item.stem),
+          scheduledContextTimeSpreadMs: (
+            Math.max(...items.map((item) => item.scheduledContextTime)) -
+            Math.min(...items.map((item) => item.scheduledContextTime))
+          ) * 1000,
+        }));
+      const mappingErrors = activeStemSchedules
+        .map((item) => item.transportMappingErrorMs)
+        .filter((value): value is number => value !== null);
       console.debug("[DubPad timing] Concurrent stem playback cohort", {
         audioContextSampleRate: getAudioContext().sampleRate,
-        transportSampleRate: this.groupClock?.sampleRate ?? this.getTimelineSampleRate(),
+        transportSampleRate,
         audioContextCurrentTime: getAudioContext().currentTime,
-        activeStemCount: activeStemSchedules.length,
+        transportAnchor: clock ? {
+          timelinePosition: anchorTimelinePosition,
+          scheduledContextTime: clock.scheduledContextTime,
+          playing: clock.playing,
+          generation: clock.playbackGeneration,
+        } : null,
+        trackedSourceScheduleCount: activeStemSchedules.length,
         activeStemSchedules,
-        scheduledContextTimeSpreadMs: activeStemSchedules.length > 1
-          ? (Math.max(...activeStemSchedules.map((item) => item.scheduledContextTime)) -
-            Math.min(...activeStemSchedules.map((item) => item.scheduledContextTime))) * 1000
-          : 0,
+        sameTimelineStartGroups: synchronizedGroups,
+        transportMappingErrorRangeMs: mappingErrors.length
+          ? {
+            min: Math.min(...mappingErrors),
+            max: Math.max(...mappingErrors),
+          }
+          : null,
       });
     }
     this.syncTransport();
@@ -1597,8 +1645,7 @@ class AudioEngine {
       this.mode = null;
       this.globallyPaused = false;
 
-      updateTransport({
-        isPlaying: false,
+      updateTransport({        isPlaying: false,
         isBuffering: false,
         isPaused: false,
         mode: null,
