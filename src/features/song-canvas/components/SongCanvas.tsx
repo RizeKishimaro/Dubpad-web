@@ -4,6 +4,7 @@ import { changeArrangementSegmentSize, type ArrangementSegmentSize } from "../..
 import { GridBackground } from "./GridBackground";
 import { TrackHeader, type TrackType } from "./TrackHeader";
 import { ArrangementGrid } from "./ArrangementGrid";
+import dubpadLogo from "../assets/dubpad-logo.svg";
 
 import "./SongCanvas.css";
 import "./TrackHeader.css";
@@ -131,6 +132,9 @@ export function SongCanvas({ processingMessage, processingProgress }: SongCanvas
             />
           </div>
         </div>
+        <footer className="song-canvas__footer">
+          <img className="song-canvas__footer-logo" src={dubpadLogo} alt="DUBPAD" draggable={false} />
+        </footer>
       </div>
     </section>
   );
