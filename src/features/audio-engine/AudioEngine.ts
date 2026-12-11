@@ -1673,14 +1673,6 @@ class AudioEngine {
     }
   }
 
-  private hasNearFutureActiveClip(): boolean {
-    const position = this.getPosition();
-    return [...this.activeClipIds].some((clipId) => {
-      const clip = getClipState().clips[clipId];
-      return clip?.active && clip.endTime > position && clip.startTime <= position + 3;
-    });
-  }
-
   private startClock() {
     this.cancelClock();
     if (import.meta.env.DEV) {
@@ -1841,7 +1833,7 @@ class AudioEngine {
       if (!ready.length || ready.length !== clips.length) {
         const attempts = (this.sectionRetryCount.get(sectionId) ?? 0) + 1;
         this.sectionRetryCount.set(sectionId, attempts);
-        const retryDelayMs = Math.min(15_000, 500 * 2 ** Math.min(attempts - 1, 5));
+        const retryDelayMs = 500;
         this.sectionRetryAt.set(sectionId, performance.now() + retryDelayMs);
         console.error("[Audio playback] Synchronized section unavailable; retry scheduled", {
           sectionId, attempts, retryDelayMs, failedStems: results.filter((item) => !item.buffer).map(({ clip }) => clip.stem),
