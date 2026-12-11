@@ -42,10 +42,10 @@ function Icon({ name }: { name: IconName }) {
 }
 
 const tracks = {
-  drums: { label: "DRUMS", icon: "/icons/icon-drums.svg", color: "#f0441e" },
-  bass: { label: "BASS", icon: "/icons/icon-bass.svg", color: "#2850df" },
-  vocals: { label: "VOCALS", icon: "/icons/icon-vocals.svg", color: "#159966" },
-  other: { label: "OTHER", icon: "/icons/icon-other.svg", color: "#ed4385" },
+  drums: { label: "DRUMS", icon: "/icons/icon-drums.svg", color: "#FF3300" },
+  bass: { label: "BASS", icon: "/icons/icon-bass.svg", color: "#2E89FF" },
+  vocals: { label: "VOCALS", icon: "/icons/icon-vocals.svg", color: "#13D47A" },
+  other: { label: "OTHER", icon: "/icons/icon-other.svg", color: "#FF2684" },
 } satisfies Record<TrackType, { label: string; icon: string; color: string }>;
 
 function ActionButton({ label, active = false, onClick, children }: {
@@ -80,7 +80,7 @@ export function TrackHeader({ type }: TrackHeaderProps) {
   return (
     <header className={`track-header track-header--${type}`} style={{ "--track-color": track.color } as React.CSSProperties}>
       <div className="track-header__identity">
-        <div className="track-header__icon"><img className="track-header__glyph" src={track.icon} alt="" /></div>
+        <div className="track-header__icon"><span className="track-header__glyph track-header__glyph--mask" style={{ "--icon": `url(${track.icon})` } as React.CSSProperties} aria-hidden="true" /></div>
         <span className="track-header__name">{track.label}</span>
       </div>
       <div className="track-header__control-panel">

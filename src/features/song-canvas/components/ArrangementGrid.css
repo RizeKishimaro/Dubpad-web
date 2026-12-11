@@ -102,7 +102,7 @@
   width: 4px;
   height: 4px;
   border-radius: 50%;
-  background: rgba(38, 82, 148, 0.7);
+  background: rgba(46, 137, 255, 0.7);
 }
 
 .timeline-marker--downbeat::after {
@@ -111,7 +111,7 @@
   width: 6px;
   height: 6px;
   border-radius: 0;
-  background: #e64b32;
+  background: #FF3300;
 }
 
 .timeline-marker__label {
@@ -149,7 +149,7 @@
 }
 
 .arrangement-clip-wrapper.is-selected .arrangement-clip {
-  outline: 2px solid #963cff;
+  outline: 2px solid #2E89FF;
   outline-offset: 1px;
   z-index: 3;
 }
@@ -180,19 +180,19 @@
 /* Stem colors */
 
 .arrangement-clip--drums {
-  color: #e64b32;
+  color: #FF3300;
 }
 
 .arrangement-clip--bass {
-  color: #2868e8;
+  color: #2E89FF;
 }
 
 .arrangement-clip--other {
-  color: #e44d9b;
+  color: #FF2684;
 }
 
 .arrangement-clip--vocals {
-  color: #159b6a;
+  color: #13D47A;
 }
 
 
@@ -221,10 +221,10 @@
   opacity: 0.18;
 }
 
-.arrangement-processing-clip--drums { --stem-color: #e64b32; }
-.arrangement-processing-clip--bass { --stem-color: #2868e8; }
-.arrangement-processing-clip--other { --stem-color: #e44d9b; }
-.arrangement-processing-clip--vocals { --stem-color: #159b6a; }
+.arrangement-processing-clip--drums { --stem-color: #FF3300; }
+.arrangement-processing-clip--bass { --stem-color: #2E89FF; }
+.arrangement-processing-clip--other { --stem-color: #FF2684; }
+.arrangement-processing-clip--vocals { --stem-color: #13D47A; }
 
 @keyframes dubpad-wave-flow {
   to { background-position-x: 18px; }
@@ -634,10 +634,10 @@
   display: none;
 }
 
-.arrangement-loading-cell--drums { --loading-stem-color: #e64b32; }
-.arrangement-loading-cell--bass { --loading-stem-color: #2868e8; }
-.arrangement-loading-cell--other { --loading-stem-color: #e44d9b; }
-.arrangement-loading-cell--vocals { --loading-stem-color: #159b6a; }
+.arrangement-loading-cell--drums { --loading-stem-color: #FF3300; }
+.arrangement-loading-cell--bass { --loading-stem-color: #2E89FF; }
+.arrangement-loading-cell--other { --loading-stem-color: #FF2684; }
+.arrangement-loading-cell--vocals { --loading-stem-color: #13D47A; }
 
 @keyframes dubpad-loading-opacity {
   from { opacity: 0.5; }
