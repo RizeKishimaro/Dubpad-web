@@ -14,6 +14,7 @@ import {
   mapTimelineToClipSource,
   sourceRangeMatchesTimeline,
 } from "./sourceMapping";
+import { selectSynchronizedPlaybackGroup } from "./playbackGroup";
 
 import {
   getClipState,
@@ -1792,34 +1793,32 @@ class AudioEngine {
   ): Promise<void> {
     if (this.schedulingSectionIds.has(sectionId) || generation !== this.generation ||
       (this.sectionRetryAt.get(sectionId) ?? 0) > performance.now()) return;
-    // Build a synchronized group from the first clip that is due on the
-    // master timeline, not from the arrangement's total duration or every
-    // clip that happens to share this section ID. This prevents a distant
-    // clip (for example, one starting 60 seconds later) from being scheduled
-    // alongside the clip that is currently playing.
-    const sectionClips = Object.values(getClipState().clips).filter((clip) =>
-      clip.active && clip.sectionId === sectionId && this.activeClipIds.has(clip.id)
+    // The clip that is actually starting now defines the group. An older clip
+    // that merely spans the song must not become the reference, and a later
+    // clip in the same section must not be scheduled just because it shares
+    // that section id.
+    const activeClips = Object.values(getClipState().clips).filter((clip) =>
+      clip.active && this.activeClipIds.has(clip.id)
     );
-    if (!sectionClips.length) return;
+    if (!activeClips.some((clip) => clip.sectionId === sectionId)) return;
 
     const timelinePosition = this.getPosition();
-    const lookAheadSeconds = 3;
-    const boundaryToleranceSeconds = 0.001;
-    const firstDueClip = sectionClips
-      .filter((clip) => clip.endTime > timelinePosition &&
-        clip.startTime <= timelinePosition + lookAheadSeconds)
-      .sort((a, b) => a.startTime - b.startTime || a.endTime - b.endTime || a.id.localeCompare(b.id))[0];
-    if (!firstDueClip) return;
-
-    // Only clips whose timeline intervals overlap the first due clip belong
-    // to this synchronized start group. Adjacent boundaries are treated as
-    // continuous within a 1 ms tolerance. Later, non-overlapping clips are
-    // picked up by the next look-ahead pass when their own interval is due.
-    const groupClips = sectionClips.filter((clip) =>
-      clip.startTime <= firstDueClip.endTime + boundaryToleranceSeconds &&
-      clip.endTime >= firstDueClip.startTime - boundaryToleranceSeconds
+    const group = selectSynchronizedPlaybackGroup(
+      activeClips,
+      timelinePosition,
+      new Set(this.sources.keys()),
     );
-    const clips = groupClips.filter((clip) => !this.sources.has(clip.id));
+    const includedIds = new Set(
+      group.included.filter((clip) => clip.sectionId === sectionId).map((clip) => clip.id),
+    );
+    const clips = activeClips.filter((clip) => includedIds.has(clip.id));
+    if (import.meta.env.DEV) {
+      for (const decision of group.decisions.filter((decision) =>
+        decision.sectionId === sectionId || decision.schedulingDecision === "reference"
+      )) {
+        console.debug("[Audio sync] playback group decision", decision);
+      }
+    }
     if (!clips.length) return;
 
     this.schedulingSectionIds.add(sectionId);
@@ -1881,6 +1880,17 @@ class AudioEngine {
         startMeasurement,
       )));
       if (import.meta.env.DEV) {
+        for (const decision of group.decisions) {
+          if (decision.schedulingDecision !== "reference" && decision.schedulingDecision !== "include") continue;
+          if (decision.sectionId !== sectionId) continue;
+          const delay = Math.max(0, (decision.expectedTimelinePosition ?? sharedTimelinePosition) - sharedTimelinePosition);
+          console.debug("[Audio sync] playback group decision", {
+            ...decision,
+            masterTimelinePosition: sharedTimelinePosition,
+            scheduledContextTime: sharedStartAt + delay,
+            expectedTimelinePosition: decision.expectedTimelinePosition,
+          });
+        }
         console.debug("[Audio sync] section group scheduled", {
           sectionId,
           groupId: this.getGroupId(),
