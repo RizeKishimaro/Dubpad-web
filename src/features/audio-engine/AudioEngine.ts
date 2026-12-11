@@ -14,6 +14,7 @@ import {
   mapTimelineToClipSource,
   sourceRangeMatchesTimeline,
 } from "./sourceMapping";
+import { selectSynchronizedPlaybackGroup } from "./playbackGroup";
 
 import {
   getClipState,
@@ -28,6 +29,15 @@ import {
   type PlaybackMode,
 } from "../../stores/transport.store";
 
+type PlaybackDebugState =
+  | "idle" | "loading" | "buffering" | "playing" | "extending"
+  | "stalled" | "stopped" | "ended" | "failed" | "cancelled";
+
+type PlaybackDebugEvent = {
+  at: number; clipId: string; state: PlaybackDebugState; reason: string;
+  generation: number; details?: Record<string, unknown>;
+};
+
 type SharedTransportClock = {
   groupId: string;
   sourcePositionFrames: number;
@@ -40,6 +50,13 @@ type SharedTransportClock = {
 
 class AudioEngine {
   private sources = new Map<string, AudioBufferSourceNode>();
+  /** Bounded development-only lifecycle history. */
+  private playbackDebugStates = new Map<string, {
+    state: PlaybackDebugState; reason: string; updatedAt: number; details?: Record<string, unknown>;
+  }>();
+  private playbackDebugEvents: PlaybackDebugEvent[] = [];
+  private lastStopReason: { at: number; clipId?: string; reason: string; details?: Record<string, unknown> } | null = null;
+  private readonly maxPlaybackDebugEvents = 150;
   private sourceMixNodes = new Map<string, {
     stem: StemName;
     node: GainNode;
@@ -59,11 +76,35 @@ class AudioEngine {
     clipGeneration: number;
   }>();
   private preparedBuffers = new Map<string, AudioBuffer>();
-  private remoteBufferLoads = new Map<string, Promise<AudioBuffer | null>>();
   private remoteBufferKeys = new Set<string>();
   private readonly maxRemoteBuffers = 24;
-  private activeRemoteLoads = 0;
-  private remoteLoadWaiters: Array<() => void> = [];
+  /** Decoded remote WAV parts, shared by playback, prefetch, and waveforms. */
+  private partBuffers = new Map<string, AudioBuffer>();
+  private partLoads = new Map<string, Promise<AudioBuffer>>();
+  private partTickets = new Map<string, { priority: number }>();
+  /** Source-sample ranges copied into each remote stem buffer. */
+  private sourceCoverage = new Map<string, Array<{ start: number; end: number }>>();
+  /** Buffer-frame ranges copied into each remote stem buffer. */
+  private bufferCoverage = new Map<string, Array<{ start: number; end: number }>>();
+  private bufferLocks = new Map<string, Promise<void>>();
+  private partSlots = 0;
+  private readonly maxPartSlots = 6;
+  private partWaiters: Array<{ ticket: { priority: number }; resolve: () => void }> = [];
+  private clipExtensions = new Set<string>();
+  private trailingSources = new Map<string, Set<AudioBufferSourceNode>>();
+  private trailingMix = new Map<AudioBufferSourceNode, {
+    stem: StemName;
+    node: GainNode;
+    diagnosticAnalyser: AnalyserNode | null;
+    diagnosticSilence: GainNode | null;
+  }>();
+  private loadMetrics = {
+    cacheHits: 0,
+    cacheMisses: 0,
+    partRequests: 0,
+    dedupedPartRequests: 0,
+    queueWaitMs: 0,
+  };
   private activeClipIds = new Set<string>();
   private schedulingClipIds = new Set<string>();
   private schedulingSectionIds = new Set<string>();
@@ -92,7 +133,6 @@ class AudioEngine {
   private requestSequence = 0;
   private pendingClipRequests = new Map<string, number>();
   private globallyPaused = false;
-  private waitingForAudio = false;
   private lastPlaybackStart: Record<string, number | string | null> | null = null;
   private frameMetrics = {
     frames: 0,
@@ -175,8 +215,35 @@ class AudioEngine {
 
   clearPreparedBuffers() {
     this.preparedBuffers.clear();
-    this.remoteBufferLoads.clear();
     this.remoteBufferKeys.clear();
+    this.partBuffers.clear();
+    this.partLoads.clear();
+    this.partTickets.clear();
+    this.sourceCoverage.clear();
+    this.bufferCoverage.clear();
+    this.clipExtensions.clear();
+  }
+
+  private recordPlaybackDebug(
+    clipId: string, state: PlaybackDebugState, reason: string, details?: Record<string, unknown>,
+  ) {
+    if (!import.meta.env.DEV) return;
+    const at = performance.now();
+    const event: PlaybackDebugEvent = {
+      at, clipId, state, reason, generation: this.generation,
+      ...(details ? { details } : {}),
+    };
+    this.playbackDebugStates.set(clipId, { state, reason, updatedAt: at, ...(details ? { details } : {}) });
+    this.playbackDebugEvents.push(event);
+    if (this.playbackDebugEvents.length > this.maxPlaybackDebugEvents) {
+      this.playbackDebugEvents.splice(0, this.playbackDebugEvents.length - this.maxPlaybackDebugEvents);
+    }
+    if (state === "stopped" || state === "stalled" || state === "failed" || state === "cancelled") {
+      this.lastStopReason = { at, clipId, reason, ...(details ? { details } : {}) };
+    }
+    console[state === "failed" || state === "stalled" ? "warn" : "debug"](
+      "[Audio State]", { clipId, state, reason, generation: this.generation, ...details },
+    );
   }
 
   /** Browser E2E diagnostics; production callers receive no PCM metadata. */
@@ -205,13 +272,21 @@ class AudioEngine {
         loopBoundaries: this.groupClock.loopBoundaries ?? null,
       } : null,
       activeSourceCount: this.sources.size,
+      playbackStates: Object.fromEntries(this.playbackDebugStates),
+      recentPlaybackEvents: [...this.playbackDebugEvents],
+      lastStopReason: this.lastStopReason,
+      activeExtensions: [...this.clipExtensions],
+      trailingSourceCounts: Object.fromEntries(
+        [...this.trailingSources].map(([clipId, sources]) => [clipId, sources.size]),
+      ),
       activeClipIds: [...this.activeClipIds],
       schedulingClipIds: [...this.schedulingClipIds],
       pausedClipOffsets: Object.fromEntries(this.pausedLocalOffsets),
       clipPlaybackGenerations: Object.fromEntries(this.clipPlaybackGenerations),
-      pendingRemoteLoads: this.remoteBufferLoads.size,
-      activeRemoteLoads: this.activeRemoteLoads,
-      waitingRemoteLoads: this.remoteLoadWaiters.length,
+      pendingRemoteLoads: this.partLoads.size,
+      activeRemoteLoads: this.partSlots,
+      waitingRemoteLoads: this.partWaiters.length,
+      remoteLoadMetrics: { ...this.loadMetrics },
       activeSources: [...this.sourceMixNodes].map(([clipId, source]) => ({
         clipId,
         stem: source.stem,
@@ -270,7 +345,7 @@ class AudioEngine {
 
     const context = getAudioContext();
     if (!this.groupClock) return 0;
-    if (this.globallyPaused || this.waitingForAudio || context.state !== "running") {
+    if (this.globallyPaused || context.state !== "running") {
       return this.groupClock.sourcePositionFrames / this.groupClock.sampleRate;
     }
     return this.getPositionAtContextTime(context.currentTime);
@@ -284,7 +359,7 @@ class AudioEngine {
   private getAudiblePosition(): number {
     const clock = this.groupClock;
     const context = getAudioContext();
-    if (!clock || !clock.playing || this.globallyPaused || this.waitingForAudio ||
+    if (!clock || !clock.playing || this.globallyPaused ||
       context.state !== "running") {
       return clock ? clock.sourcePositionFrames / clock.sampleRate : 0;
     }
@@ -329,7 +404,7 @@ class AudioEngine {
   private getPositionAtContextTime(contextTime: number): number {
     const clock = this.groupClock;
     if (!clock) return 0;
-    if (!clock.playing || this.globallyPaused || this.waitingForAudio) {
+    if (!clock.playing || this.globallyPaused) {
       return clock.sourcePositionFrames / clock.sampleRate;
     }
     const elapsed = Math.max(0, contextTime - clock.scheduledContextTime);
@@ -384,14 +459,23 @@ class AudioEngine {
   }
 
   private getClipBuffer(clip: AudioClip): AudioBuffer | null {
-    return this.preparedBuffers.get(`${clip.sectionId}:${clip.stem}`) ?? null;
+    const key = `${clip.sectionId}:${clip.stem}`;
+    const buffer = this.preparedBuffers.get(key);
+    if (!buffer) return null;
+    // A remote buffer is only "ready" for callers that play the whole clip
+    // once every source sample the clip spans has been copied in.
+    if (this.remoteBufferKeys.has(key) &&
+      !this.coversSourceRange(key, clip.sourceStartSample, clip.sourceEndSample)) return null;
+    return buffer;
   }
 
-  /** Warm an individual clip before an intentional pointer/keyboard activation. */
+  /** Warm the audible source range before an intentional pointer/keyboard activation. */
   async prepareClip(clipId: string) {
     const clip = getClipState().clips[clipId];
     if (!clip?.active || this.getClipBuffer(clip)) return;
-    await this.getClipBufferAsync(clip);
+    const timelinePosition = this.mode === null ? clip.startTime : this.getPosition();
+    if (this.audibleRangeReady(clip, timelinePosition)) return;
+    await this.getClipBufferAsync(clip, { full: false, priority: 1, timelinePosition, reason: "prepare" });
   }
 
   /** Warm only the active arrangement window; never fetch the whole project. */
@@ -430,7 +514,7 @@ class AudioEngine {
       active: true,
       loopEnabled: false,
     };
-    const buffer = await this.getClipBufferAsync(clip);
+    const buffer = await this.getClipBufferAsync(clip, { full: true, priority: 2, reason: "waveform" });
     if (!buffer || buffer.length === 0) return null;
 
     const channel = buffer.getChannelData(0);
@@ -448,128 +532,276 @@ class AudioEngine {
     return peaks;
   }
 
-  private async acquireRemoteLoadSlot(): Promise<() => void> {
-    if (this.activeRemoteLoads < 4) {
-      this.activeRemoteLoads++;
+  private touchRemoteBuffer(key: string) {
+    if (!this.remoteBufferKeys.has(key)) return;
+    this.remoteBufferKeys.delete(key);
+    this.remoteBufferKeys.add(key);
+  }
+
+  private coversSourceRange(key: string, startSample: number, endSample: number): boolean {
+    const ranges = this.sourceCoverage.get(key);
+    if (!ranges?.length || endSample <= startSample) return false;
+    let cursor = startSample;
+    for (const range of [...ranges].sort((a, b) => a.start - b.start)) {
+      if (range.end <= cursor) continue;
+      if (range.start > cursor) return false;
+      cursor = Math.max(cursor, range.end);
+      if (cursor >= endSample) return true;
+    }
+    return cursor >= endSample;
+  }
+
+  private sourceSampleForTimeline(clip: AudioClip, timelinePosition: number): number {
+    const source = getProjectState().completedSections[clip.sectionId]?.serverStems?.[clip.stem];
+    const rate = source?.sampleRate ?? this.getTimelineSampleRate();
+    const elapsedFrames = Math.max(0, Math.round((timelinePosition - clip.startTime) * rate));
+    return Math.min(clip.sourceEndSample - 1, clip.sourceStartSample + elapsedFrames);
+  }
+
+  private audibleRangeReady(clip: AudioClip, timelinePosition: number): boolean {
+    const key = `${clip.sectionId}:${clip.stem}`;
+    const buffer = this.preparedBuffers.get(key);
+    if (!buffer) return false;
+    if (!this.remoteBufferKeys.has(key)) return true;
+    return this.coversSourceRange(key, this.sourceSampleForTimeline(clip, timelinePosition),
+      this.sourceSampleForTimeline(clip, timelinePosition) + 1);
+  }
+
+  /** How far contiguous decoded audio extends from a buffer frame, inclusive of that frame. */
+  private contiguousCoverageEnd(key: string, fromFrame: number, bufferLength: number): number {
+    if (!this.remoteBufferKeys.has(key)) return bufferLength;
+    const ranges = this.bufferCoverage.get(key);
+    if (!ranges?.length) return fromFrame;
+    let cursor = fromFrame;
+    for (const range of [...ranges].sort((a, b) => a.start - b.start)) {
+      if (range.end < cursor) continue;
+      if (range.start > cursor + 1) break;
+      cursor = Math.max(cursor, range.end);
+    }
+    return cursor;
+  }
+
+  private async acquirePartSlot(ticket: { priority: number }): Promise<() => void> {
+    if (this.partSlots < this.maxPartSlots) {
+      this.partSlots++;
     } else {
-      await new Promise<void>((resolve) => this.remoteLoadWaiters.push(resolve));
+      await new Promise<void>((resolve) => {
+        this.partWaiters.push({ ticket, resolve });
+        this.partWaiters.sort((a, b) => a.ticket.priority - b.ticket.priority);
+      });
     }
     let released = false;
     return () => {
       if (released) return;
       released = true;
-      const next = this.remoteLoadWaiters.shift();
-      if (next) next();
-      else this.activeRemoteLoads = Math.max(0, this.activeRemoteLoads - 1);
+      this.partWaiters.sort((a, b) => a.ticket.priority - b.ticket.priority);
+      const next = this.partWaiters.shift();
+      if (next) next.resolve();
+      else this.partSlots = Math.max(0, this.partSlots - 1);
     };
   }
 
-  private async getClipBufferAsync(clip: AudioClip): Promise<AudioBuffer | null> {
-    const key = `${clip.sectionId}:${clip.stem}`;
-    const cached = this.preparedBuffers.get(key);
+  private loadDecodedPart(
+    part: { url: string; channels: number },
+    priority: number,
+    stem: StemName,
+    sectionId: string,
+  ): Promise<AudioBuffer> {
+    const cached = this.partBuffers.get(part.url);
     if (cached) {
-      if (this.remoteBufferKeys.has(key)) {
-        this.remoteBufferKeys.delete(key);
-        this.remoteBufferKeys.add(key);
-      }
-      return cached;
+      this.loadMetrics.cacheHits++;
+      return Promise.resolve(cached);
     }
-    const source = getProjectState().completedSections[clip.sectionId]?.serverStems?.[clip.stem];
-    if (!source) return null;
-    const pending = this.remoteBufferLoads.get(key);
-    if (pending) return pending;
-
+    const pending = this.partLoads.get(part.url);
+    const ticket = this.partTickets.get(part.url);
+    if (pending && ticket) {
+      this.loadMetrics.dedupedPartRequests++;
+      ticket.priority = Math.min(ticket.priority, priority);
+      return pending;
+    }
+    this.loadMetrics.cacheMisses++;
+    this.loadMetrics.partRequests++;
+    const created = { priority };
+    this.partTickets.set(part.url, created);
     const load = (async () => {
-      const preparationStartedAt = performance.now();
-      const releaseSlot = await this.acquireRemoteLoadSlot();
-      const queueMs = performance.now() - preparationStartedAt;
+      const queueStartedAt = performance.now();
+      const release = await this.acquirePartSlot(created);
+      const queueMs = performance.now() - queueStartedAt;
+      this.loadMetrics.queueWaitMs += queueMs;
+      const fetchStartedAt = performance.now();
       try {
-        const context = getAudioContext();
-        const decodedParts: Array<{ decoded: AudioBuffer; startFrame: number; endFrame: number }> = [];
-        let fetchMs = 0;
-        let decodeMs = 0;
-        let bytesFetched = 0;
-        let previousEndSample: number | null = null;
-        const sourceOriginSample = source.parts[0]?.startSample ?? 0;
-        for (const part of source.parts) {
-          if (previousEndSample !== null && part.startSample !== previousEndSample) {
-            throw new Error(`Server stem block ${clip.sectionId} has a gap or overlap between source segments.`);
-          }
-          if (part.sampleRate !== source.sampleRate || part.endSample - part.startSample !== part.frames) {
-            throw new Error(`Server stem block ${clip.sectionId} has inconsistent source-frame metadata.`);
-          }
-          const fetchStartedAt = performance.now();
-          const response = await fetch(part.url);
-          if (!response.ok) throw new Error(`Could not fetch ${clip.stem} segment ${clip.sectionId} (${response.status}).`);
-          const bytes = await response.arrayBuffer();
-          fetchMs += performance.now() - fetchStartedAt;
-          bytesFetched += bytes.byteLength;
-          const decodeStartedAt = performance.now();
-          const decoded = await context.decodeAudioData(bytes);
-          decodeMs += performance.now() - decodeStartedAt;
-          if (decoded.numberOfChannels !== part.channels) {
-            throw new Error(`Decoded ${clip.stem} segment channel count does not match its manifest.`);
-          }
-          // Map absolute source boundaries, not each segment duration. Independent
-          // decodeAudioData calls can round resampled segment lengths differently;
-          // concatenating those rounded lengths accumulates per-part timing error.
-          const startFrame = mapSourceSampleRate(part.startSample - sourceOriginSample, source.sampleRate, context.sampleRate);
-          const endFrame = mapSourceSampleRate(part.endSample - sourceOriginSample, source.sampleRate, context.sampleRate);
-          if (startFrame === null || endFrame === null || endFrame <= startFrame) {
-            throw new Error(`Server stem block ${clip.sectionId} has invalid mapped frame boundaries.`);
-          }
-          decodedParts.push({ decoded, startFrame, endFrame });
-          previousEndSample = part.endSample;
+        const response = await fetch(part.url);
+        if (!response.ok) {
+          throw new Error(`Could not fetch ${stem} segment ${sectionId} (${response.status}).`);
         }
-        if (!decodedParts.length) return null;
-        const totalFrames = mapSourceSampleRate(source.frames, source.sampleRate, context.sampleRate);
-        if (totalFrames === null || totalFrames <= 0) {
-          throw new Error(`Server stem block ${clip.sectionId} has an invalid total frame count.`);
+        const bytes = await response.arrayBuffer();
+        const fetchMs = performance.now() - fetchStartedAt;
+        const decodeStartedAt = performance.now();
+        const decoded = await getAudioContext().decodeAudioData(bytes);
+        const decodeMs = performance.now() - decodeStartedAt;
+        if (decoded.numberOfChannels !== part.channels) {
+          throw new Error(`Decoded ${stem} segment channel count does not match its manifest.`);
         }
-        const channels = Math.min(2, source.channels);
-        const combined = context.createBuffer(channels, totalFrames, context.sampleRate);
-        const assemblyStartedAt = performance.now();
-        for (const { decoded, startFrame, endFrame } of decodedParts) {
-          const targetFrames = endFrame - startFrame;
-          for (let channel = 0; channel < channels; channel++) {
-            const input = decoded.getChannelData(channel);
-            const output = combined.getChannelData(channel);
-            if (input.length === targetFrames) {
-              output.set(input, startFrame);
-              continue;
-            }
-            // Normalize decoder rounding to the exact frame span declared by
-            // the source manifest. Linear interpolation only affects this
-            // boundary correction; playback remains at 1x on the shared clock.
-            const scale = input.length / targetFrames;
-            for (let frame = 0; frame < targetFrames; frame++) {
-              const sourcePosition = frame * scale;
-              const left = Math.min(input.length - 1, Math.floor(sourcePosition));
-              const right = Math.min(input.length - 1, left + 1);
-              const fraction = sourcePosition - left;
-              output[startFrame + frame] = input[left] + (input[right] - input[left]) * fraction;
-            }
+        this.partBuffers.set(part.url, decoded);
+        if (import.meta.env.DEV) {
+          console.debug("[Audio performance] stem part decoded", {
+            stem, sectionId, url: part.url, priority, queueMs, fetchMs, decodeMs,
+            bytes: bytes.byteLength,
+          });
+        }
+        return decoded;
+      } finally {
+        release();
+        if (this.partTickets.get(part.url) === created) this.partTickets.delete(part.url);
+      }
+    })();
+    this.partLoads.set(part.url, load);
+    void load.then(
+      () => { if (this.partLoads.get(part.url) === load) this.partLoads.delete(part.url); },
+      () => { if (this.partLoads.get(part.url) === load) this.partLoads.delete(part.url); },
+    );
+    return load;
+  }
+
+  private async withBufferLock<T>(key: string, task: () => Promise<T> | T): Promise<T> {
+    const previous = this.bufferLocks.get(key) ?? Promise.resolve();
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    this.bufferLocks.set(key, previous.then(() => gate));
+    await previous.catch(() => undefined);
+    try {
+      return await task();
+    } finally {
+      release();
+    }
+  }
+
+  private rememberCoverage(key: string, sourceStart: number, sourceEnd: number, frameStart: number, frameEnd: number) {
+    const sourceRanges = this.sourceCoverage.get(key) ?? [];
+    sourceRanges.push({ start: sourceStart, end: sourceEnd });
+    this.sourceCoverage.set(key, sourceRanges);
+    const frameRanges = this.bufferCoverage.get(key) ?? [];
+    frameRanges.push({ start: frameStart, end: frameEnd });
+    this.bufferCoverage.set(key, frameRanges);
+  }
+
+  private async getClipBufferAsync(
+    clip: AudioClip,
+    options?: { priority?: number; timelinePosition?: number; full?: boolean; reason?: string },
+  ): Promise<AudioBuffer | null> {
+    const key = `${clip.sectionId}:${clip.stem}`;
+    const full = options?.full !== false;
+    const local = this.preparedBuffers.get(key);
+    if (local && !this.remoteBufferKeys.has(key)) return local;
+    const source = getProjectState().completedSections[clip.sectionId]?.serverStems?.[clip.stem];
+    if (!source) return local ?? null;
+
+    const timelinePosition = options?.timelinePosition ?? clip.startTime;
+    const focusSample = this.sourceSampleForTimeline(clip, timelinePosition);
+    if (!full && this.audibleRangeReady(clip, timelinePosition)) {
+      this.touchRemoteBuffer(key);
+      return this.preparedBuffers.get(key) ?? null;
+    }
+    if (full && this.getClipBuffer(clip)) {
+      this.touchRemoteBuffer(key);
+      return this.preparedBuffers.get(key) ?? null;
+    }
+
+    const preparationStartedAt = performance.now();
+    for (let index = 0; index < source.parts.length; index++) {
+      const part = source.parts[index];
+      const previousPart = source.parts[index - 1];
+      if (previousPart && part.startSample !== previousPart.endSample) {
+        throw new Error(`Server stem block ${clip.sectionId} has a gap or overlap between source segments.`);
+      }
+      if (part.sampleRate !== source.sampleRate || part.endSample - part.startSample !== part.frames) {
+        throw new Error(`Server stem block ${clip.sectionId} has inconsistent source-frame metadata.`);
+      }
+    }
+    const wanted = full
+      ? source.parts
+      : source.parts.filter((part) => focusSample >= part.startSample && focusSample < part.endSample);
+    if (!wanted.length) return null;
+
+    const priority = options?.priority ?? (full ? 1 : 0);
+    const decodedParts = await Promise.all(wanted.map(async (part) => {
+      const decoded = await this.loadDecodedPart(part, priority, clip.stem, clip.sectionId);
+      return { part, decoded };
+    }));
+
+    return this.withBufferLock(key, () => {
+      const context = getAudioContext();
+      const sourceOriginSample = source.parts[0]?.startSample ?? 0;
+      const totalFrames = mapSourceSampleRate(source.frames, source.sampleRate, context.sampleRate);
+      if (totalFrames === null || totalFrames <= 0) {
+        throw new Error(`Server stem block ${clip.sectionId} has an invalid total frame count.`);
+      }
+      const channels = Math.min(2, source.channels);
+      let combined = this.preparedBuffers.get(key) ?? null;
+      if (!combined || combined.length !== totalFrames || combined.sampleRate !== context.sampleRate) {
+        combined = context.createBuffer(channels, totalFrames, context.sampleRate);
+        this.preparedBuffers.set(key, combined);
+        this.remoteBufferKeys.add(key);
+        this.sourceCoverage.set(key, []);
+        this.bufferCoverage.set(key, []);
+      }
+      const assemblyStartedAt = performance.now();
+      let bytesFetched = 0;
+      for (const { part, decoded } of decodedParts) {
+        bytesFetched += decoded.length * decoded.numberOfChannels * 2;
+        const startFrame = mapSourceSampleRate(
+          part.startSample - sourceOriginSample, source.sampleRate, context.sampleRate,
+        );
+        const endFrame = mapSourceSampleRate(
+          part.endSample - sourceOriginSample, source.sampleRate, context.sampleRate,
+        );
+        if (startFrame === null || endFrame === null || endFrame <= startFrame) {
+          throw new Error(`Server stem block ${clip.sectionId} has invalid mapped frame boundaries.`);
+        }
+        if (this.coversSourceRange(key, part.startSample, part.endSample)) continue;
+        const targetFrames = endFrame - startFrame;
+        for (let channel = 0; channel < channels; channel++) {
+          const input = decoded.getChannelData(Math.min(channel, decoded.numberOfChannels - 1));
+          const output = combined.getChannelData(channel);
+          if (input.length === targetFrames) {
+            output.set(input, startFrame);
+            continue;
+          }
+          // Normalize decoder rounding to the exact frame span declared by
+          // the source manifest. Linear interpolation only affects this
+          // boundary correction; playback remains at 1x on the shared clock.
+          const scale = input.length / targetFrames;
+          for (let frame = 0; frame < targetFrames; frame++) {
+            const sourcePosition = frame * scale;
+            const left = Math.min(input.length - 1, Math.floor(sourcePosition));
+            const right = Math.min(input.length - 1, left + 1);
+            const fraction = sourcePosition - left;
+            output[startFrame + frame] = input[left] + (input[right] - input[left]) * fraction;
           }
         }
-        const assemblyMs = performance.now() - assemblyStartedAt;
-      this.preparedBuffers.set(key, combined);
-      this.remoteBufferKeys.add(key);
+        this.rememberCoverage(key, part.startSample, part.endSample, startFrame, endFrame);
+      }
       while (this.remoteBufferKeys.size > this.maxRemoteBuffers) {
         const oldest = this.remoteBufferKeys.values().next().value as string | undefined;
-        if (!oldest) break;
+        if (!oldest || oldest === key) break;
         this.remoteBufferKeys.delete(oldest);
         this.preparedBuffers.delete(oldest);
+        this.sourceCoverage.delete(oldest);
+        this.bufferCoverage.delete(oldest);
       }
+      this.touchRemoteBuffer(key);
       if (import.meta.env.DEV) {
         this.lastBufferPreparation = {
           sectionId: clip.sectionId,
           stem: clip.stem,
+          reason: options?.reason ?? (full ? "full" : "audible"),
+          partial: full ? 0 : 1,
           partCount: source.parts.length,
-          bytesFetched,
-          queueMs,
-          fetchMs,
-          decodeMs,
-          assemblyMs,
+          partsRequested: wanted.length, bytesFetched,
+          queueMs: 0,
+          fetchMs: 0,
+          decodeMs: 0,
+          assemblyMs: performance.now() - assemblyStartedAt,
           totalMs: performance.now() - preparationStartedAt,
           sampleRate: combined.sampleRate,
           frames: combined.length,
@@ -577,17 +809,8 @@ class AudioEngine {
         };
         console.debug("[Audio performance] remote buffer ready", this.lastBufferPreparation);
       }
-        return combined;
-      } finally {
-        releaseSlot();
-      }
-    })();
-    this.remoteBufferLoads.set(key, load);
-    try {
-      return await load;
-    } finally {
-      if (this.remoteBufferLoads.get(key) === load) this.remoteBufferLoads.delete(key);
-    }
+      return combined;
+    });
   }
 
   private effectiveStemGain(stem: StemName): number {
@@ -662,6 +885,207 @@ class AudioEngine {
     });
   }
 
+  private async extendRemoteClip(
+    clip: AudioClip,
+    anchor: {
+      when: number;
+      offset: number;
+      sourceEnd: number;
+      sourceStart: number;
+      generation: number;
+      clipGeneration: number;
+    },
+  ) {
+    this.clipExtensions.add(clip.id);
+    this.recordPlaybackDebug(clip.id, "extending", "remote-continuation-started", {
+      stem: clip.stem, offset: anchor.offset, sourceEnd: anchor.sourceEnd,
+    });
+    const key = `${clip.sectionId}:${clip.stem}`;
+    try {
+      let when = anchor.when;
+      let offset = anchor.offset;
+      let stalls = 0;
+      while (offset < anchor.sourceEnd) {
+        if (anchor.generation !== this.generation ||
+          !this.isCurrentClipGeneration(clip.id, anchor.clipGeneration) ||
+          !getClipState().clips[clip.id]?.active) {
+          this.recordPlaybackDebug(clip.id, "cancelled", "continuation-invalidated", {
+            anchorGeneration: anchor.generation, currentGeneration: this.generation,
+            clipGeneration: anchor.clipGeneration,
+          });
+          return;
+        }
+        const buffer = this.preparedBuffers.get(key);
+        const rate = buffer?.sampleRate ?? this.getTimelineSampleRate();
+        const timelinePosition = clip.startTime + Math.max(0, offset - anchor.sourceStart);
+        if (!this.audibleRangeReady(clip, timelinePosition)) {
+          await this.getClipBufferAsync(clip, {
+            full: false, priority: 1, timelinePosition, reason: "prefetch",
+          });
+        }
+        if (anchor.generation !== this.generation ||
+          !this.isCurrentClipGeneration(clip.id, anchor.clipGeneration)) {
+          this.recordPlaybackDebug(clip.id, "cancelled", "continuation-generation-changed", {
+            anchorGeneration: anchor.generation, currentGeneration: this.generation,
+          });
+          return;
+        }
+        const ready = this.preparedBuffers.get(key);
+        if (!ready) {
+          this.recordPlaybackDebug(clip.id, "stalled", "continuation-buffer-missing", { offset, timelinePosition });
+          return;
+        }
+        const fromFrame = Math.round(offset * ready.sampleRate);
+        const endFrame = this.contiguousCoverageEnd(key, fromFrame, ready.length);
+        const endSeconds = Math.min(anchor.sourceEnd, endFrame / ready.sampleRate);
+        if (endSeconds <= offset + (1 / ready.sampleRate)) {
+          if (++stalls > 2) {
+            this.recordPlaybackDebug(clip.id, "stalled", "continuation-retry-limit-exceeded", {
+              offset, sourceEnd: anchor.sourceEnd, stalls, sampleRate: ready.sampleRate,
+              contiguousEndFrame: endFrame,
+            });
+            return;
+          }
+          const nextTimeline = clip.startTime + Math.max(0, offset - anchor.sourceStart) + (1 / ready.sampleRate);
+          if (nextTimeline >= clip.endTime) {
+            this.recordPlaybackDebug(clip.id, "stalled", "continuation-next-request-past-clip-end", {
+              nextTimeline, clipEndTime: clip.endTime, offset, sourceEnd: anchor.sourceEnd,
+            });
+            return;
+          }
+          await this.getClipBufferAsync(clip, {
+            full: false, priority: 1, timelinePosition: nextTimeline, reason: "prefetch",
+          });
+          continue;
+        }
+        stalls = 0;
+        let sliceOffset = offset;
+        let sliceWhen = when;
+        const context = getAudioContext();
+        if (sliceWhen < context.currentTime + 0.02) {
+          const late = context.currentTime + 0.03 - sliceWhen;
+          sliceWhen = context.currentTime + 0.03;
+          sliceOffset += late;
+        }
+        if (sliceOffset >= anchor.sourceEnd) {
+          this.recordPlaybackDebug(clip.id, "ended", "continuation-source-end-reached", { sliceOffset, sourceEnd: anchor.sourceEnd });
+          return;
+        }
+        const duration = Math.min(endSeconds, anchor.sourceEnd) - sliceOffset;
+        if (duration <= 0) {
+          this.recordPlaybackDebug(clip.id, "stalled", "continuation-nonpositive-duration", {
+            duration, sliceOffset, endSeconds, sourceEnd: anchor.sourceEnd,
+          });
+          return;
+        }
+        this.spawnTrailingSlice(clip, ready, sliceWhen, sliceOffset, duration, anchor);
+        offset = sliceOffset + duration;
+        when = sliceWhen + duration;
+        if (offset >= anchor.sourceEnd - (1 / rate)) break;
+      }
+    } catch (error) {
+      this.recordPlaybackDebug(clip.id, "failed", "continuation-load-or-schedule-failed", {
+        error: error instanceof Error ? error.message : String(error),
+      });
+      console.error("[Audio playback] Could not extend server segment:", error);
+    } finally {
+      this.clipExtensions.delete(clip.id);
+      if (this.playbackDebugStates.get(clip.id)?.state === "extending") {
+        this.recordPlaybackDebug(clip.id, "playing", "continuation-finished-or-yielded", {
+          remainingTrailingSources: this.trailingSources.get(clip.id)?.size ?? 0,
+        });
+      }
+      if (!this.sources.has(clip.id) && !(this.trailingSources.get(clip.id)?.size)) {
+        this.activeClipIds.delete(clip.id);
+        this.localPlaybackClipIds.delete(clip.id);
+        this.pausedLocalOffsets.delete(clip.id);
+        this.syncTransport();
+      }
+    }
+  }
+
+  private spawnTrailingSlice(
+    clip: AudioClip,
+    buffer: AudioBuffer,
+    when: number,
+    offset: number,
+    duration: number,
+    anchor: { generation: number; clipGeneration: number },
+  ) {
+    if (anchor.generation !== this.generation || !this.isCurrentClipGeneration(clip.id, anchor.clipGeneration)) {
+      this.recordPlaybackDebug(clip.id, "cancelled", "trailing-slice-generation-mismatch", {
+        anchorGeneration: anchor.generation, currentGeneration: this.generation,
+        anchorClipGeneration: anchor.clipGeneration,
+      });
+      return;
+    }
+    const context = getAudioContext();
+    const source = context.createBufferSource();
+    source.buffer = buffer;
+    source.playbackRate.value = 1;
+    const mixNode = context.createGain();
+    mixNode.gain.value = this.effectiveStemGain(clip.stem);
+    source.connect(mixNode);
+    mixNode.connect(context.destination);
+    source.start(when, offset, duration);
+    this.recordPlaybackDebug(clip.id, "playing", "trailing-slice-scheduled", {
+      stem: clip.stem, when, offset, duration, sampleRate: buffer.sampleRate,
+    });
+    const bucket = this.trailingSources.get(clip.id) ?? new Set<AudioBufferSourceNode>();
+    bucket.add(source);
+    this.trailingSources.set(clip.id, bucket);
+    this.trailingMix.set(source, {
+      stem: clip.stem,
+      node: mixNode,
+      diagnosticAnalyser: null,
+      diagnosticSilence: null,
+    });
+    source.onended = () => {
+      source.disconnect();
+      mixNode.disconnect();
+      this.trailingSources.get(clip.id)?.delete(source);
+      this.recordPlaybackDebug(clip.id, "ended", "trailing-source-ended", {
+        remainingTrailingSources: this.trailingSources.get(clip.id)?.size ?? 0,
+      });
+      this.trailingMix.delete(source);
+      if (anchor.generation !== this.generation || !this.isCurrentClipGeneration(clip.id, anchor.clipGeneration)) return;
+      if (this.sources.get(clip.id) === source) {
+        const next = this.trailingSources.get(clip.id)?.values().next().value as AudioBufferSourceNode | undefined;
+        if (next) {
+          this.trailingSources.get(clip.id)!.delete(next);
+          this.sources.set(clip.id, next);
+          const mix = this.trailingMix.get(next);
+          if (mix) {
+            this.sourceMixNodes.set(clip.id, mix);
+            this.trailingMix.delete(next);
+          }
+          this.syncTransport();
+          return;
+        }
+        this.sources.delete(clip.id);
+        this.sourceMixNodes.delete(clip.id);
+        this.sourceSchedules.delete(clip.id);
+        if (this.clipExtensions.has(clip.id)) {
+          this.syncTransport();
+          return;
+        }
+        this.activeClipIds.delete(clip.id);
+        this.localPlaybackClipIds.delete(clip.id);
+        this.pausedLocalOffsets.delete(clip.id);
+        this.syncTransport();
+      }
+    };
+    if (import.meta.env.DEV) {
+      console.debug("[Audio performance] continuation scheduled", {
+        clipId: clip.id,
+        stem: clip.stem,
+        when,
+        offset,
+        duration,
+      });
+    }
+  }
+
   private scheduleClip(
     clip: AudioClip,
     timelinePosition: number,
@@ -723,17 +1147,30 @@ class AudioEngine {
     startMeasurement?: { requestStartedAtMs: number; resumeDurationMs: number },
   ) {
     if (this.sources.has(clip.id) || !this.isCurrentClipGeneration(clip.id, clipGeneration)) return;
+    this.recordPlaybackDebug(clip.id, "loading", "clip-scheduling-started", {
+      stem: clip.stem, sectionId: clip.sectionId, timelinePosition, scheduleMode,
+      clipStartTime: clip.startTime, clipEndTime: clip.endTime,
+    });
     const requestContextTime = getAudioContext().currentTime;
 
     const clipDuration = clip.endTime - clip.startTime;
 
     if (clipDuration <= 0) return;
 
+    const stemKey = `${clip.sectionId}:${clip.stem}`;
     let buffer = this.getClipBuffer(clip);
+    if (!buffer && this.audibleRangeReady(clip, timelinePosition)) {
+      buffer = this.preparedBuffers.get(stemKey) ?? null;
+    }
     if (!buffer) {
       try {
-        buffer = await this.getClipBufferAsync(clip);
+        buffer = await this.getClipBufferAsync(clip, clip.loopEnabled
+          ? { full: true, priority: 0, timelinePosition, reason: "schedule" }
+          : { full: false, priority: 0, timelinePosition, reason: "schedule" });
       } catch (error) {
+        this.recordPlaybackDebug(clip.id, "failed", "initial-segment-load-failed", {
+          error: error instanceof Error ? error.message : String(error),
+        });
         console.error("[Audio playback] Could not load server segment:", error);
         return;
       }
@@ -784,7 +1221,17 @@ class AudioEngine {
       buffer.sampleRate,
     );
 
-    // Wait until the clip's timeline position if it starts later.
+    // Reconcile this source against the master clock at the exact AudioContext
+    // start anchor. The caller normally passes this same snapshot, but a section
+    // can finish loading between the request and this point. Never let a stale
+    // caller snapshot become a second timeline origin.
+    if (scheduleMode === "timeline" && generation === this.generation &&
+      this.groupClock?.playing && !this.globallyPaused) {
+      timelinePosition = this.getPositionAtContextTime(startAt);
+    }
+
+    // Keep future clips at their actual arrangement positions. Their delay is
+    // derived from the reconciled master-clock position, not fetch completion.
     const scheduleDelay = scheduleMode === "clip-local"
       ? 0
       : Math.max(0, clip.startTime - timelinePosition);
@@ -928,23 +1375,30 @@ class AudioEngine {
     const sourceStartCallContextTime = import.meta.env.DEV
       ? getAudioContext().currentTime
       : 0;
+    const offsetFrame = Math.min(buffer.length, Math.max(0, Math.round(sourceOffset * buffer.sampleRate)));
+    const coveredEndFrame = this.contiguousCoverageEnd(stemKey, offsetFrame, buffer.length);
+    const playableEnd = Math.min(sourceEnd, coveredEndFrame / buffer.sampleRate);
+    const playableRemaining = playableEnd - sourceOffset;
     if (clip.loopEnabled) {
       source.start(scheduledTime, sourceOffset);
     } else {
-      const remaining = sourceEnd - sourceOffset;
-
-      if (remaining <= 0) {
+      if (playableRemaining <= 0) {
+        this.recordPlaybackDebug(clip.id, "stalled", "no-contiguous-audio-coverage", {
+          stem: clip.stem, sourceOffset, offsetFrame, coveredEndFrame,
+          playableEnd, bufferFrames: buffer.length, sampleRate: buffer.sampleRate,
+        });
         source.disconnect();
         return;
       }
-
-      source.start(
-        scheduledTime,
-        sourceOffset,
-        remaining,
-      );
+      source.start(scheduledTime, sourceOffset, playableRemaining);
     }
 
+    this.recordPlaybackDebug(clip.id, "playing", "audio-source-started", {
+      stem: clip.stem, sectionId: clip.sectionId, timelinePosition,
+      sourceOffset, playableEnd, sourceEnd, playableRemaining,
+      partialCoverage: playableEnd < sourceEnd - (1 / buffer.sampleRate),
+      sampleRate: buffer.sampleRate, bufferDuration: buffer.duration,
+    });
     if (import.meta.env.DEV) {
       const context = getAudioContext();
       const section = getProjectState().completedSections[clip.sectionId];
@@ -1020,10 +1474,31 @@ class AudioEngine {
       generation,
       clipGeneration,
     });
+    if (!clip.loopEnabled && playableEnd < sourceEnd - (1 / buffer.sampleRate)) {
+      void this.extendRemoteClip(clip, {
+        when: scheduledTime + playableRemaining,
+        offset: playableEnd,
+        sourceEnd,
+        sourceStart,
+        generation,
+        clipGeneration,
+      });
+    }
     if (import.meta.env.DEV) {
+      const clock = this.groupClock;
+      const transportSampleRate = clock?.sampleRate ?? this.getTimelineSampleRate();
+      const anchorTimelinePosition = clock
+        ? clock.sourcePositionFrames / clock.sampleRate
+        : null;
       const activeStemSchedules = [...this.sourceSchedules].map(([activeClipId, schedule]) => {
         const activeClip = getClipState().clips[activeClipId];
         const activeBuffer = activeClip ? this.getClipBuffer(activeClip) : null;
+        const expectedContextTimeFromTransport = clock && anchorTimelinePosition !== null
+          ? clock.scheduledContextTime + schedule.timelinePositionAtStart - anchorTimelinePosition
+          : null;
+        const primaryDurationSeconds = schedule.loop
+          ? null
+          : Math.max(0, schedule.sourceEnd - schedule.sourceOffset) / schedule.playbackRate;
         return {
           clipId: activeClipId,
           stem: activeClip?.stem,
@@ -1031,22 +1506,60 @@ class AudioEngine {
           sampleRate: activeBuffer?.sampleRate ?? null,
           bufferFrames: activeBuffer?.length ?? null,
           scheduledContextTime: schedule.scheduledTime,
+          expectedContextTimeFromTransport,
+          transportMappingErrorMs: expectedContextTimeFromTransport === null
+            ? null
+            : (schedule.scheduledTime - expectedContextTimeFromTransport) * 1000,
           sourceOffsetSeconds: schedule.sourceOffset,
+          sourceEndSeconds: schedule.sourceEnd,
           timelinePositionAtStart: schedule.timelinePositionAtStart,
           playbackRate: schedule.playbackRate,
+          looping: schedule.loop,
+          estimatedPrimaryEndContextTime: primaryDurationSeconds === null
+            ? null
+            : schedule.scheduledTime + primaryDurationSeconds,
           generation: schedule.generation,
         };
       });
+      const sameTimelineStartGroups = new Map<number, typeof activeStemSchedules>();
+      for (const item of activeStemSchedules) {
+        const key = Math.round(item.timelinePositionAtStart * 1000);
+        const group = sameTimelineStartGroups.get(key) ?? [];
+        group.push(item);
+        sameTimelineStartGroups.set(key, group);
+      }
+      const synchronizedGroups = [...sameTimelineStartGroups.entries()]
+        .filter(([, items]) => items.length > 1)
+        .map(([timelineStartMs, items]) => ({
+          timelineStart: timelineStartMs / 1000,
+          stems: items.map((item) => item.stem),
+          scheduledContextTimeSpreadMs: (
+            Math.max(...items.map((item) => item.scheduledContextTime)) -
+            Math.min(...items.map((item) => item.scheduledContextTime))
+          ) * 1000,
+        }));
+      const mappingErrors = activeStemSchedules
+        .map((item) => item.transportMappingErrorMs)
+        .filter((value): value is number => value !== null);
       console.debug("[DubPad timing] Concurrent stem playback cohort", {
         audioContextSampleRate: getAudioContext().sampleRate,
-        transportSampleRate: this.groupClock?.sampleRate ?? this.getTimelineSampleRate(),
+        transportSampleRate,
         audioContextCurrentTime: getAudioContext().currentTime,
-        activeStemCount: activeStemSchedules.length,
+        transportAnchor: clock ? {
+          timelinePosition: anchorTimelinePosition,
+          scheduledContextTime: clock.scheduledContextTime,
+          playing: clock.playing,
+          generation: clock.playbackGeneration,
+        } : null,
+        trackedSourceScheduleCount: activeStemSchedules.length,
         activeStemSchedules,
-        scheduledContextTimeSpreadMs: activeStemSchedules.length > 1
-          ? (Math.max(...activeStemSchedules.map((item) => item.scheduledContextTime)) -
-            Math.min(...activeStemSchedules.map((item) => item.scheduledContextTime))) * 1000
-          : 0,
+        sameTimelineStartGroups: synchronizedGroups,
+        transportMappingErrorRangeMs: mappingErrors.length
+          ? {
+            min: Math.min(...mappingErrors),
+            max: Math.max(...mappingErrors),
+          }
+          : null,
       });
     }
     this.syncTransport();
@@ -1056,22 +1569,42 @@ class AudioEngine {
       mixNode.disconnect();
       diagnosticAnalyser?.disconnect();
       diagnosticSilence?.disconnect();
+      this.recordPlaybackDebug(clip.id, "ended", "primary-source-ended", {
+        stem: clip.stem,
+        generationAtSchedule: generation,
+        currentGeneration: this.generation,
+        remainingTrailingSources: this.trailingSources.get(clip.id)?.size ?? 0,
+        continuationActive: this.clipExtensions.has(clip.id),
+      });
 
       // Ignore callbacks from an earlier playback generation.
       if (generation !== this.generation ||
         !this.isCurrentClipGeneration(clip.id, clipGeneration)) return;
 
       if (this.sources.get(clip.id) === source) {
+        const trailing = this.trailingSources.get(clip.id);
+        const next = trailing?.values().next().value as AudioBufferSourceNode | undefined;
+        if (next) {
+          trailing!.delete(next);
+          this.sources.set(clip.id, next);
+          const mix = this.trailingMix.get(next);
+          if (mix) {
+            this.sourceMixNodes.set(clip.id, mix);
+            this.trailingMix.delete(next);
+          }
+          this.syncTransport();
+          return;
+        }
         this.sources.delete(clip.id);
         this.sourceMixNodes.delete(clip.id);
         this.sourceSchedules.delete(clip.id);
+        if (this.clipExtensions.has(clip.id)) {
+          this.syncTransport();
+          return;
+        }
         this.localPlaybackClipIds.delete(clip.id);
         this.pausedLocalOffsets.delete(clip.id);
         this.activeClipIds.delete(clip.id);
-        if (this.sources.size === 0 && this.mode === "arrangement" && this.hasNearFutureActiveClip()) {
-          this.freezeGroupClock();
-          this.waitingForAudio = true;
-        }
         this.syncTransport();
       }
     };
@@ -1095,8 +1628,10 @@ class AudioEngine {
     }
 
     updateTransport({
-      isPlaying: this.sources.size > 0 && !this.globallyPaused,
-      isBuffering: this.mode === "arrangement" && this.activeClipIds.size > 0 && this.sources.size === 0 && !this.globallyPaused,
+      // Transport continues while missing sections load. Late clips join at
+      // the live master-clock position; network latency never pauses the song.
+      isPlaying: this.mode !== null && !this.globallyPaused,
+      isBuffering: false,
       isPaused: this.mode !== null && this.globallyPaused,
       playingClipIds,
       activeClipId: playingClipIds[0] ?? null,
@@ -1137,14 +1672,6 @@ class AudioEngine {
       clearTimeout(this.sectionSchedulerTimer);
       this.sectionSchedulerTimer = null;
     }
-  }
-
-  private hasNearFutureActiveClip(): boolean {
-    const position = this.getPosition();
-    return [...this.activeClipIds].some((clipId) => {
-      const clip = getClipState().clips[clipId];
-      return clip?.active && clip.endTime > position && clip.startTime <= position + 3;
-    });
   }
 
   private startClock() {
@@ -1203,6 +1730,9 @@ class AudioEngine {
         position >= this.duration &&
         !hasLoopingSource
       ) {
+        this.recordPlaybackDebug("__transport__", "stopped", "arrangement-duration-reached", {
+          position, duration: this.duration, activeClipIds: [...this.activeClipIds],
+        });
         this.stop();
         return;
       }
@@ -1253,10 +1783,32 @@ class AudioEngine {
   ): Promise<void> {
     if (this.schedulingSectionIds.has(sectionId) || generation !== this.generation ||
       (this.sectionRetryAt.get(sectionId) ?? 0) > performance.now()) return;
-    const clips = Object.values(getClipState().clips).filter((clip) =>
-      clip.active && clip.sectionId === sectionId && this.activeClipIds.has(clip.id) &&
-      !this.sources.has(clip.id)
+    // The clip that is actually starting now defines the group. An older clip
+    // that merely spans the song must not become the reference, and a later
+    // clip in the same section must not be scheduled just because it shares
+    // that section id.
+    const activeClips = Object.values(getClipState().clips).filter((clip) =>
+      clip.active && this.activeClipIds.has(clip.id)
     );
+    if (!activeClips.some((clip) => clip.sectionId === sectionId)) return;
+
+    const timelinePosition = this.getPosition();
+    const group = selectSynchronizedPlaybackGroup(
+      activeClips,
+      timelinePosition,
+      new Set(this.sources.keys()),
+    );
+    const includedIds = new Set(
+      group.included.filter((clip) => clip.sectionId === sectionId).map((clip) => clip.id),
+    );
+    const clips = activeClips.filter((clip) => includedIds.has(clip.id));
+    if (import.meta.env.DEV) {
+      for (const decision of group.decisions.filter((decision) =>
+        decision.sectionId === sectionId || decision.schedulingDecision === "reference"
+      )) {
+        console.debug("[Audio sync] playback group decision", decision);
+      }
+    }
     if (!clips.length) return;
 
     this.schedulingSectionIds.add(sectionId);
@@ -1282,12 +1834,8 @@ class AudioEngine {
       if (!ready.length || ready.length !== clips.length) {
         const attempts = (this.sectionRetryCount.get(sectionId) ?? 0) + 1;
         this.sectionRetryCount.set(sectionId, attempts);
-        const retryDelayMs = Math.min(15_000, 500 * 2 ** Math.min(attempts - 1, 5));
+        const retryDelayMs = 500;
         this.sectionRetryAt.set(sectionId, performance.now() + retryDelayMs);
-        if (this.sources.size === 0 && this.mode === "arrangement") {
-          this.freezeGroupClock();
-          this.waitingForAudio = true;
-        }
         console.error("[Audio playback] Synchronized section unavailable; retry scheduled", {
           sectionId, attempts, retryDelayMs, failedStems: results.filter((item) => !item.buffer).map(({ clip }) => clip.stem),
         });
@@ -1302,12 +1850,6 @@ class AudioEngine {
         context.currentTime + 0.05,
       );
       let sharedTimelinePosition = this.getPositionAtContextTime(sharedStartAt);
-      if (this.waitingForAudio && this.mode === "arrangement") {
-        const heldPosition = this.getPosition();
-        this.beginTimeline(heldPosition, sharedStartAt);
-        sharedTimelinePosition = this.getPositionAtContextTime(sharedStartAt);
-      }
-      this.waitingForAudio = false;
       await Promise.all(ready.map(({ clip }) => this.scheduleClip(
         clip,
         sharedTimelinePosition,
@@ -1318,6 +1860,17 @@ class AudioEngine {
         startMeasurement,
       )));
       if (import.meta.env.DEV) {
+        for (const decision of group.decisions) {
+          if (decision.schedulingDecision !== "reference" && decision.schedulingDecision !== "include") continue;
+          if (decision.sectionId !== sectionId) continue;
+          const delay = Math.max(0, (decision.expectedTimelinePosition ?? sharedTimelinePosition) - sharedTimelinePosition);
+          console.debug("[Audio sync] playback group decision", {
+            ...decision,
+            masterTimelinePosition: sharedTimelinePosition,
+            scheduledContextTime: sharedStartAt + delay,
+            expectedTimelinePosition: decision.expectedTimelinePosition,
+          });
+        }
         console.debug("[Audio sync] section group scheduled", {
           sectionId,
           groupId: this.getGroupId(),
@@ -1337,6 +1890,18 @@ class AudioEngine {
   }
 
   private stopSource(clipId: string) {
+    this.clipExtensions.delete(clipId);
+    const trailing = this.trailingSources.get(clipId);
+    if (trailing) {
+      for (const extra of trailing) {
+        extra.onended = null;
+        try { extra.stop(); } catch { /* already ended */ }
+        extra.disconnect();
+        this.trailingMix.get(extra)?.node.disconnect();
+        this.trailingMix.delete(extra);
+      }
+      this.trailingSources.delete(clipId);
+    }
     const source = this.sources.get(clipId);
 
     if (!source) return;
@@ -1380,7 +1945,6 @@ class AudioEngine {
       playbackGeneration: this.generation,
     };
     this.globallyPaused = false;
-    this.waitingForAudio = false;
   }
 
   async playClip(clipId: string) {
@@ -1416,7 +1980,15 @@ class AudioEngine {
     clip = getClipState().clips[clipId];
     if (!clip?.active) return;
     try {
-      if (!this.getClipBuffer(clip)) await this.getClipBufferAsync(clip);
+      const audibleAt = this.mode === null ? clip.startTime : this.getPosition();
+      if (!this.getClipBuffer(clip) && !this.audibleRangeReady(clip, audibleAt)) {
+        await this.getClipBufferAsync(clip, {
+          full: false,
+          priority: 0,
+          timelinePosition: audibleAt,
+          reason: "playback",
+        });
+      }
     } catch (error) {
       if (import.meta.env.DEV) console.error("[Audio timing] segment load failed", { clipId, error });
       if (this.pendingClipRequests.get(clipId) === requestId) this.pendingClipRequests.delete(clipId);
@@ -1425,11 +1997,10 @@ class AudioEngine {
     if (generation !== this.generation || this.pendingClipRequests.get(clipId) !== requestId) return;
     this.pendingClipRequests.delete(clipId);
     clip = getClipState().clips[clipId];
-    if (!clip?.active || !this.getClipBuffer(clip)) return;
+    const audibleNow = this.mode === null ? clip?.startTime ?? 0 : this.getPosition();
+    if (!clip?.active || (!this.getClipBuffer(clip) && !this.audibleRangeReady(clip, audibleNow))) return;
 
     const scheduleAt = context.currentTime + 0.03;
-    const buffer = this.getClipBuffer(clip);
-    if (!buffer) return;
     // The first clip establishes the master timeline origin. Every later
     // clip must map its source offset from that same timeline position.
     // Never restart a clip at its private source beginning when joining playback.
@@ -1517,15 +2088,12 @@ class AudioEngine {
 
   async playArrangement(fromTime = 0) {
     const clips = Object.values(getClipState().clips)
-      .filter(clip => clip.active);
+      .filter((clip) => clip.active);
 
     if (!clips.length) return;
 
-    const requestStartedAtMs = performance.now();
     const requestGeneration = this.generation;
-    const resumeStartedAtMs = performance.now();
     await resumeAudioContext();
-    const resumeDurationMs = performance.now() - resumeStartedAtMs;
     if (requestGeneration !== this.generation) return;
 
     this.stop();
@@ -1536,56 +2104,35 @@ class AudioEngine {
 
     this.mode = "arrangement";
     this.duration = this.getArrangementDuration();
+    if (fromTime >= this.duration) fromTime = 0;
 
-    if (fromTime >= this.duration) {
-      fromTime = 0;
-    }
-
+    // BREAKING CHANGE: start the master transport immediately. Do not wait
+    // for initial stem downloads/decodes. The scheduler loads due groups in
+    // the background; late clips join at the live clock position and never
+    // reset or freeze the arrangement timeline.
     const playbackGeneration = this.generation;
-    // Load every stem needed at the initial playhead BEFORE starting the
-    // transport clock. This gives all four sources one shared future start.
-    const initialWindowEnd = fromTime + 3;
-    const initialClips = clips.filter((clip) =>
-      clip.endTime > fromTime && clip.startTime <= initialWindowEnd
-    );
-    await Promise.all(initialClips.map(async (clip) => {
-      try {
-        await this.getClipBufferAsync(clip);
-      } catch (error) {
-        console.error("[Audio playback] Initial arrangement segment failed to load", {
-          clipId: clip.id, stem: clip.stem, error,
-        });
-      }
-    }));
-    if (playbackGeneration !== this.generation || this.mode !== "arrangement") return;
-
-    // Start the global clock only after initial stem buffers are ready.
     const initialStartAt = getAudioContext().currentTime + 0.05;
     this.beginTimeline(fromTime, initialStartAt);
     for (const clip of clips) this.activeClipIds.add(clip.id);
 
-    const initialSectionIds = [...new Set(initialClips.map((clip) => clip.sectionId))];
-    const firstAudibleSection = initialSectionIds.find((sectionId) => {
-      const sectionClips = initialClips.filter((clip) => clip.sectionId === sectionId);
-      return sectionClips.some((clip) => clip.startTime <= fromTime && clip.endTime > fromTime);
-    }) ?? initialSectionIds[0];
-    await Promise.all(initialSectionIds.map((sectionId) =>
-      this.scheduleSection(
-        sectionId,
-        playbackGeneration,
-        initialStartAt,
-        sectionId === firstAudibleSection ? { requestStartedAtMs, resumeDurationMs } : undefined,
-      )
-    ));
-    if (playbackGeneration !== this.generation || this.mode !== "arrangement") return;
     this.syncTransport();
     this.startClock();
+
+    if (import.meta.env.DEV) {
+      console.debug("[Audio playback] Arrangement transport started without preload barrier", {
+        playbackGeneration, fromTime, activeClipCount: clips.length,
+        audioContextStartAt: initialStartAt,
+      });
+    }
   }
 
   pause() {
     if (this.mode === null || this.globallyPaused) return;
 
     const pausePosition = this.freezeGroupClock();
+    for (const clipId of this.activeClipIds) {
+      this.recordPlaybackDebug(clipId, "stopped", "user-paused", { pausePosition });
+    }
     this.globallyPaused = true;
 
     this.generation++;
@@ -1610,7 +2157,6 @@ class AudioEngine {
     if (generationBeforeResume !== this.generation || this.mode === null || !this.globallyPaused) return;
 
     this.globallyPaused = false;
-    this.waitingForAudio = false;
     const resumePosition = this.getPosition();
     const resumeStartAt = getAudioContext().currentTime + 0.05;
     this.beginTimeline(resumePosition, resumeStartAt);
@@ -1725,6 +2271,11 @@ class AudioEngine {
   }
 
   stop() {
+    for (const clipId of this.activeClipIds) {
+      this.recordPlaybackDebug(clipId, "stopped", "user-or-transport-stop", {
+        previousMode: this.mode, position: this.getPosition(),
+      });
+    }
     this.generation++;
     this.pendingClipRequests.clear();
     this.cancelClock();
@@ -1740,7 +2291,6 @@ class AudioEngine {
     this.groupClock = null;
     this.duration = 0;
     this.globallyPaused = false;
-    this.waitingForAudio = false;
     this.sectionRetryAt.clear();
     this.sectionRetryCount.clear();
 
@@ -1765,3 +2315,10 @@ class AudioEngine {
 }
 
 export const audioEngine = new AudioEngine();
+
+if (import.meta.env.DEV) {
+  Object.defineProperty(window, "__DUBPAD_AUDIO_DEBUG__", {
+    configurable: true,
+    value: () => audioEngine.getDiagnostics(),
+  });
+}

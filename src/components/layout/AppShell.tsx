@@ -43,6 +43,7 @@ declare global {
       stop: () => void;
       installSyntheticProject: (timelineStart: number, durationSeconds: number) => string[];
       installRemoteSyntheticProject: (durationSeconds: number) => string[];
+      installRemoteMultipartProject: (partCount: number, framesPerPart: number) => string[];
       replaceSyntheticProject: (timelineStart: number, durationSeconds: number) => string[];
       snapshot: () => {
         audioContextCurrentTime: number;
@@ -231,6 +232,39 @@ export function AppShell() {
       return Object.keys(getClipState().clips);
     };
 
+    const installRemoteMultipartProject = (partCount: number, framesPerPart: number) => {
+      audioEngine.stop();
+      audioEngine.clearPreparedBuffers();
+      resetClips();
+      const sampleRate = getAudioContext().sampleRate;
+      const parts = Math.max(1, Math.floor(partCount));
+      const frames = Math.max(2, Math.floor(framesPerPart));
+      const frameCount = parts * frames;
+      const id = `e2e-remote-parts-${Math.random().toString(36).slice(2)}`;
+      const stemNames = ["drums", "bass", "other", "vocals"] as const;
+      const section: SeparatedSection = {
+        id, index: 0, startBar: 1, endBar: 2,
+        startSample: 0, endSample: frameCount, startTime: 0, endTime: frameCount / sampleRate,
+        sampleRate,
+        serverStems: Object.fromEntries(stemNames.map((stem) => [stem, {
+          parts: Array.from({ length: parts }, (_, index) => ({
+            url: `/e2e-audio/${stem}/part-${index}.wav?rate=${sampleRate}&frames=${frames}`,
+            sampleRate,
+            channels: 1,
+            frames,
+            startSample: index * frames,
+            endSample: (index + 1) * frames,
+            audioFormat: "wav" as const,
+          })),
+          sampleRate, channels: 1, frames: frameCount, audioFormat: "wav" as const,
+        }])) as NonNullable<SeparatedSection["serverStems"]>,
+        stems: { drums: [], bass: [], other: [], vocals: [] },
+      };
+      setArrangementSections([section], "4bars");
+      registerSectionClips(section);
+      return Object.keys(getClipState().clips);
+    };
+
     window.__SONICLAB_E2E__ = {
       playArrangement: (position) => audioEngine.playArrangement(position),
       playClip: (clipId) => audioEngine.playClip(clipId),
@@ -241,6 +275,7 @@ export function AppShell() {
       stop: () => audioEngine.stop(),
       installSyntheticProject,
       installRemoteSyntheticProject,
+      installRemoteMultipartProject,
       replaceSyntheticProject: installSyntheticProject,
       snapshot: () => ({
         audioContextCurrentTime: getAudioContext().currentTime,
