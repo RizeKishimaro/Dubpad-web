@@ -28,6 +28,15 @@ import {
   type PlaybackMode,
 } from "../../stores/transport.store";
 
+type PlaybackDebugState =
+  | "idle" | "loading" | "buffering" | "playing" | "extending"
+  | "stalled" | "stopped" | "ended" | "failed" | "cancelled";
+
+type PlaybackDebugEvent = {
+  at: number; clipId: string; state: PlaybackDebugState; reason: string;
+  generation: number; details?: Record<string, unknown>;
+};
+
 type SharedTransportClock = {
   groupId: string;
   sourcePositionFrames: number;
@@ -40,6 +49,13 @@ type SharedTransportClock = {
 
 class AudioEngine {
   private sources = new Map<string, AudioBufferSourceNode>();
+  /** Bounded development-only lifecycle history. */
+  private playbackDebugStates = new Map<string, {
+    state: PlaybackDebugState; reason: string; updatedAt: number; details?: Record<string, unknown>;
+  }>();
+  private playbackDebugEvents: PlaybackDebugEvent[] = [];
+  private lastStopReason: { at: number; clipId?: string; reason: string; details?: Record<string, unknown> } | null = null;
+  private readonly maxPlaybackDebugEvents = 150;
   private sourceMixNodes = new Map<string, {
     stem: StemName;
     node: GainNode;
@@ -208,6 +224,28 @@ class AudioEngine {
     this.clipExtensions.clear();
   }
 
+  private recordPlaybackDebug(
+    clipId: string, state: PlaybackDebugState, reason: string, details?: Record<string, unknown>,
+  ) {
+    if (!import.meta.env.DEV) return;
+    const at = performance.now();
+    const event: PlaybackDebugEvent = {
+      at, clipId, state, reason, generation: this.generation,
+      ...(details ? { details } : {}),
+    };
+    this.playbackDebugStates.set(clipId, { state, reason, updatedAt: at, ...(details ? { details } : {}) });
+    this.playbackDebugEvents.push(event);
+    if (this.playbackDebugEvents.length > this.maxPlaybackDebugEvents) {
+      this.playbackDebugEvents.splice(0, this.playbackDebugEvents.length - this.maxPlaybackDebugEvents);
+    }
+    if (state === "stopped" || state === "stalled" || state === "failed" || state === "cancelled") {
+      this.lastStopReason = { at, clipId, reason, ...(details ? { details } : {}) };
+    }
+    console[state === "failed" || state === "stalled" ? "warn" : "debug"](
+      "[Audio State]", { clipId, state, reason, generation: this.generation, ...details },
+    );
+  }
+
   /** Browser E2E diagnostics; production callers receive no PCM metadata. */
   getDiagnostics() {
     if (!import.meta.env.DEV) return null;
@@ -234,6 +272,13 @@ class AudioEngine {
         loopBoundaries: this.groupClock.loopBoundaries ?? null,
       } : null,
       activeSourceCount: this.sources.size,
+      playbackStates: Object.fromEntries(this.playbackDebugStates),
+      recentPlaybackEvents: [...this.playbackDebugEvents],
+      lastStopReason: this.lastStopReason,
+      activeExtensions: [...this.clipExtensions],
+      trailingSourceCounts: Object.fromEntries(
+        [...this.trailingSources].map(([clipId, sources]) => [clipId, sources.size]),
+      ),
       activeClipIds: [...this.activeClipIds],
       schedulingClipIds: [...this.schedulingClipIds],
       pausedClipOffsets: Object.fromEntries(this.pausedLocalOffsets),
@@ -853,6 +898,9 @@ class AudioEngine {
     },
   ) {
     this.clipExtensions.add(clip.id);
+    this.recordPlaybackDebug(clip.id, "extending", "remote-continuation-started", {
+      stem: clip.stem, offset: anchor.offset, sourceEnd: anchor.sourceEnd,
+    });
     const key = `${clip.sectionId}:${clip.stem}`;
     try {
       let when = anchor.when;
@@ -861,7 +909,13 @@ class AudioEngine {
       while (offset < anchor.sourceEnd) {
         if (anchor.generation !== this.generation ||
           !this.isCurrentClipGeneration(clip.id, anchor.clipGeneration) ||
-          !getClipState().clips[clip.id]?.active) return;
+          !getClipState().clips[clip.id]?.active) {
+          this.recordPlaybackDebug(clip.id, "cancelled", "continuation-invalidated", {
+            anchorGeneration: anchor.generation, currentGeneration: this.generation,
+            clipGeneration: anchor.clipGeneration,
+          });
+          return;
+        }
         const buffer = this.preparedBuffers.get(key);
         const rate = buffer?.sampleRate ?? this.getTimelineSampleRate();
         const timelinePosition = clip.startTime + Math.max(0, offset - anchor.sourceStart);
@@ -871,16 +925,35 @@ class AudioEngine {
           });
         }
         if (anchor.generation !== this.generation ||
-          !this.isCurrentClipGeneration(clip.id, anchor.clipGeneration)) return;
+          !this.isCurrentClipGeneration(clip.id, anchor.clipGeneration)) {
+          this.recordPlaybackDebug(clip.id, "cancelled", "continuation-generation-changed", {
+            anchorGeneration: anchor.generation, currentGeneration: this.generation,
+          });
+          return;
+        }
         const ready = this.preparedBuffers.get(key);
-        if (!ready) return;
+        if (!ready) {
+          this.recordPlaybackDebug(clip.id, "stalled", "continuation-buffer-missing", { offset, timelinePosition });
+          return;
+        }
         const fromFrame = Math.round(offset * ready.sampleRate);
         const endFrame = this.contiguousCoverageEnd(key, fromFrame, ready.length);
         const endSeconds = Math.min(anchor.sourceEnd, endFrame / ready.sampleRate);
         if (endSeconds <= offset + (1 / ready.sampleRate)) {
-          if (++stalls > 2) return;
+          if (++stalls > 2) {
+            this.recordPlaybackDebug(clip.id, "stalled", "continuation-retry-limit-exceeded", {
+              offset, sourceEnd: anchor.sourceEnd, stalls, sampleRate: ready.sampleRate,
+              contiguousEndFrame: endFrame,
+            });
+            return;
+          }
           const nextTimeline = clip.startTime + Math.max(0, offset - anchor.sourceStart) + (1 / ready.sampleRate);
-          if (nextTimeline >= clip.endTime) return;
+          if (nextTimeline >= clip.endTime) {
+            this.recordPlaybackDebug(clip.id, "stalled", "continuation-next-request-past-clip-end", {
+              nextTimeline, clipEndTime: clip.endTime, offset, sourceEnd: anchor.sourceEnd,
+            });
+            return;
+          }
           await this.getClipBufferAsync(clip, {
             full: false, priority: 1, timelinePosition: nextTimeline, reason: "prefetch",
           });
@@ -895,18 +968,34 @@ class AudioEngine {
           sliceWhen = context.currentTime + 0.03;
           sliceOffset += late;
         }
-        if (sliceOffset >= anchor.sourceEnd) return;
+        if (sliceOffset >= anchor.sourceEnd) {
+          this.recordPlaybackDebug(clip.id, "ended", "continuation-source-end-reached", { sliceOffset, sourceEnd: anchor.sourceEnd });
+          return;
+        }
         const duration = Math.min(endSeconds, anchor.sourceEnd) - sliceOffset;
-        if (duration <= 0) return;
+        if (duration <= 0) {
+          this.recordPlaybackDebug(clip.id, "stalled", "continuation-nonpositive-duration", {
+            duration, sliceOffset, endSeconds, sourceEnd: anchor.sourceEnd,
+          });
+          return;
+        }
         this.spawnTrailingSlice(clip, ready, sliceWhen, sliceOffset, duration, anchor);
         offset = sliceOffset + duration;
         when = sliceWhen + duration;
         if (offset >= anchor.sourceEnd - (1 / rate)) break;
       }
     } catch (error) {
+      this.recordPlaybackDebug(clip.id, "failed", "continuation-load-or-schedule-failed", {
+        error: error instanceof Error ? error.message : String(error),
+      });
       console.error("[Audio playback] Could not extend server segment:", error);
     } finally {
       this.clipExtensions.delete(clip.id);
+      if (this.playbackDebugStates.get(clip.id)?.state === "extending") {
+        this.recordPlaybackDebug(clip.id, "playing", "continuation-finished-or-yielded", {
+          remainingTrailingSources: this.trailingSources.get(clip.id)?.size ?? 0,
+        });
+      }
       if (!this.sources.has(clip.id) && !(this.trailingSources.get(clip.id)?.size)) {
         this.activeClipIds.delete(clip.id);
         this.localPlaybackClipIds.delete(clip.id);
@@ -924,7 +1013,13 @@ class AudioEngine {
     duration: number,
     anchor: { generation: number; clipGeneration: number },
   ) {
-    if (anchor.generation !== this.generation || !this.isCurrentClipGeneration(clip.id, anchor.clipGeneration)) return;
+    if (anchor.generation !== this.generation || !this.isCurrentClipGeneration(clip.id, anchor.clipGeneration)) {
+      this.recordPlaybackDebug(clip.id, "cancelled", "trailing-slice-generation-mismatch", {
+        anchorGeneration: anchor.generation, currentGeneration: this.generation,
+        anchorClipGeneration: anchor.clipGeneration,
+      });
+      return;
+    }
     const context = getAudioContext();
     const source = context.createBufferSource();
     source.buffer = buffer;
@@ -934,6 +1029,9 @@ class AudioEngine {
     source.connect(mixNode);
     mixNode.connect(context.destination);
     source.start(when, offset, duration);
+    this.recordPlaybackDebug(clip.id, "playing", "trailing-slice-scheduled", {
+      stem: clip.stem, when, offset, duration, sampleRate: buffer.sampleRate,
+    });
     const bucket = this.trailingSources.get(clip.id) ?? new Set<AudioBufferSourceNode>();
     bucket.add(source);
     this.trailingSources.set(clip.id, bucket);
@@ -947,6 +1045,9 @@ class AudioEngine {
       source.disconnect();
       mixNode.disconnect();
       this.trailingSources.get(clip.id)?.delete(source);
+      this.recordPlaybackDebug(clip.id, "ended", "trailing-source-ended", {
+        remainingTrailingSources: this.trailingSources.get(clip.id)?.size ?? 0,
+      });
       this.trailingMix.delete(source);
       if (anchor.generation !== this.generation || !this.isCurrentClipGeneration(clip.id, anchor.clipGeneration)) return;
       if (this.sources.get(clip.id) === source) {
@@ -1047,6 +1148,10 @@ class AudioEngine {
     startMeasurement?: { requestStartedAtMs: number; resumeDurationMs: number },
   ) {
     if (this.sources.has(clip.id) || !this.isCurrentClipGeneration(clip.id, clipGeneration)) return;
+    this.recordPlaybackDebug(clip.id, "loading", "clip-scheduling-started", {
+      stem: clip.stem, sectionId: clip.sectionId, timelinePosition, scheduleMode,
+      clipStartTime: clip.startTime, clipEndTime: clip.endTime,
+    });
     const requestContextTime = getAudioContext().currentTime;
 
     const clipDuration = clip.endTime - clip.startTime;
@@ -1064,6 +1169,9 @@ class AudioEngine {
           ? { full: true, priority: 0, timelinePosition, reason: "schedule" }
           : { full: false, priority: 0, timelinePosition, reason: "schedule" });
       } catch (error) {
+        this.recordPlaybackDebug(clip.id, "failed", "initial-segment-load-failed", {
+          error: error instanceof Error ? error.message : String(error),
+        });
         console.error("[Audio playback] Could not load server segment:", error);
         return;
       }
@@ -1266,12 +1374,22 @@ class AudioEngine {
       source.start(scheduledTime, sourceOffset);
     } else {
       if (playableRemaining <= 0) {
+        this.recordPlaybackDebug(clip.id, "stalled", "no-contiguous-audio-coverage", {
+          stem: clip.stem, sourceOffset, offsetFrame, coveredEndFrame,
+          playableEnd, bufferFrames: buffer.length, sampleRate: buffer.sampleRate,
+        });
         source.disconnect();
         return;
       }
       source.start(scheduledTime, sourceOffset, playableRemaining);
     }
 
+    this.recordPlaybackDebug(clip.id, "playing", "audio-source-started", {
+      stem: clip.stem, sectionId: clip.sectionId, timelinePosition,
+      sourceOffset, playableEnd, sourceEnd, playableRemaining,
+      partialCoverage: playableEnd < sourceEnd - (1 / buffer.sampleRate),
+      sampleRate: buffer.sampleRate, bufferDuration: buffer.duration,
+    });
     if (import.meta.env.DEV) {
       const context = getAudioContext();
       const section = getProjectState().completedSections[clip.sectionId];
@@ -1557,6 +1675,9 @@ class AudioEngine {
         position >= this.duration &&
         !hasLoopingSource
       ) {
+        this.recordPlaybackDebug("__transport__", "stopped", "arrangement-duration-reached", {
+          position, duration: this.duration, activeClipIds: [...this.activeClipIds],
+        });
         this.stop();
         return;
       }
@@ -1959,6 +2080,9 @@ class AudioEngine {
     if (this.mode === null || this.globallyPaused) return;
 
     const pausePosition = this.freezeGroupClock();
+    for (const clipId of this.activeClipIds) {
+      this.recordPlaybackDebug(clipId, "stopped", "user-paused", { pausePosition });
+    }
     this.globallyPaused = true;
 
     this.generation++;
@@ -2098,6 +2222,11 @@ class AudioEngine {
   }
 
   stop() {
+    for (const clipId of this.activeClipIds) {
+      this.recordPlaybackDebug(clipId, "stopped", "user-or-transport-stop", {
+        previousMode: this.mode, position: this.getPosition(),
+      });
+    }
     this.generation++;
     this.pendingClipRequests.clear();
     this.cancelClock();
