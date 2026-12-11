@@ -1221,7 +1221,17 @@ class AudioEngine {
       buffer.sampleRate,
     );
 
-    // Wait until the clip's timeline position if it starts later.
+    // Reconcile this source against the master clock at the exact AudioContext
+    // start anchor. The caller normally passes this same snapshot, but a section
+    // can finish loading between the request and this point. Never let a stale
+    // caller snapshot become a second timeline origin.
+    if (scheduleMode === "timeline" && generation === this.generation &&
+      this.groupClock?.playing && !this.globallyPaused && !this.waitingForAudio) {
+      timelinePosition = this.getPositionAtContextTime(startAt);
+    }
+
+    // Keep future clips at their actual arrangement positions. Their delay is
+    // derived from the reconciled master-clock position, not fetch completion.
     const scheduleDelay = scheduleMode === "clip-local"
       ? 0
       : Math.max(0, clip.startTime - timelinePosition);
