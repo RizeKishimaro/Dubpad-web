@@ -1792,10 +1792,34 @@ class AudioEngine {
   ): Promise<void> {
     if (this.schedulingSectionIds.has(sectionId) || generation !== this.generation ||
       (this.sectionRetryAt.get(sectionId) ?? 0) > performance.now()) return;
-    const clips = Object.values(getClipState().clips).filter((clip) =>
-      clip.active && clip.sectionId === sectionId && this.activeClipIds.has(clip.id) &&
-      !this.sources.has(clip.id)
+    // Build a synchronized group from the first clip that is due on the
+    // master timeline, not from the arrangement's total duration or every
+    // clip that happens to share this section ID. This prevents a distant
+    // clip (for example, one starting 60 seconds later) from being scheduled
+    // alongside the clip that is currently playing.
+    const sectionClips = Object.values(getClipState().clips).filter((clip) =>
+      clip.active && clip.sectionId === sectionId && this.activeClipIds.has(clip.id)
     );
+    if (!sectionClips.length) return;
+
+    const timelinePosition = this.getPosition();
+    const lookAheadSeconds = 3;
+    const boundaryToleranceSeconds = 0.001;
+    const firstDueClip = sectionClips
+      .filter((clip) => clip.endTime > timelinePosition &&
+        clip.startTime <= timelinePosition + lookAheadSeconds)
+      .sort((a, b) => a.startTime - b.startTime || a.endTime - b.endTime || a.id.localeCompare(b.id))[0];
+    if (!firstDueClip) return;
+
+    // Only clips whose timeline intervals overlap the first due clip belong
+    // to this synchronized start group. Adjacent boundaries are treated as
+    // continuous within a 1 ms tolerance. Later, non-overlapping clips are
+    // picked up by the next look-ahead pass when their own interval is due.
+    const groupClips = sectionClips.filter((clip) =>
+      clip.startTime <= firstDueClip.endTime + boundaryToleranceSeconds &&
+      clip.endTime >= firstDueClip.startTime - boundaryToleranceSeconds
+    );
+    const clips = groupClips.filter((clip) => !this.sources.has(clip.id));
     if (!clips.length) return;
 
     this.schedulingSectionIds.add(sectionId);
