@@ -651,27 +651,4 @@
   }
 }
 
-.arrangement-grid.is-loading-preview .arrangement-loading-footer {
-  position: absolute;
-  top: calc(21 * var(--canvas-grid-size));
-  left: 0;
-  z-index: 4;
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  width: var(--arrangement-width);
-  height: var(--canvas-grid-size);
-  padding: 3px 10px 3px 0;
-  background: #1a1a1a;
-  color: #f1e9dc;
-}
-
-.arrangement-grid.is-loading-preview .arrangement-loading-footer span {
-  font-family: var(--ui-font, ui-monospace, monospace);
-  font-size: 25px;
-  font-weight: 700;
-  line-height: 0.78;
-  letter-spacing: -1.8px;
-  text-align: left;
-}
 
