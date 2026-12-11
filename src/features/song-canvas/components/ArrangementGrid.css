@@ -513,18 +513,17 @@
   border-color: #1a1a1a;
 }
 
-/* Figma hover state: drop shadow 0 8px 12px rgba(0,0,0,0.32). */
-.arrangement-clip {
-  transition: box-shadow 120ms ease;
-}
-
+/* Figma hover state: 2px border in the stem colour, no shadow. The inner 1px
+   is the tile's own edge recoloured; the outer 1px is a hard ring just
+   outside the tile, over the grid line. Neither changes the tile's size. */
 .arrangement-clip:hover {
   z-index: 2;
-  box-shadow: 0 8px 12px rgba(0, 0, 0, 0.32);
+  border-color: currentColor;
+  box-shadow: 0 0 0 1px currentColor;
 }
 
 /* Rows normally clip anything that spills out of them, which would cut the
-   shadow off. Let the hovered row draw outside itself and sit on top. */
+   outer ring off. Let the hovered row draw outside itself and sit on top. */
 .arrangement-row:has(.arrangement-clip:hover) {
   content-visibility: visible;
   z-index: 5;
