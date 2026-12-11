@@ -67,7 +67,14 @@ All Git operations must follow the workflow in this document and any stricter re
 - `chore/*`: Maintenance and configuration tasks.
 - `test/*`: Test-only changes.
 
-### 4.2 Branch rules
+### 4.2 Long-lived branches
+
+- **main:** Stable code I trust. Only `develop` merges into `main`, and only when I say so.
+- **develop:** Where finished tickets are tested together. New ticket branches start from `develop`, and finished tickets merge into `develop` through a pull request, never straight into `main`.
+- Before any merge, review the changes against the ticket and flag anything that isn't on the ticket.
+- Merge `develop` into `main` regularly so it doesn't go stale.
+
+### 4.3 Branch rules
 
 1. Perform development on a dedicated working branch.
 2. Never commit directly to `main` or another protected branch.
@@ -79,7 +86,7 @@ All Git operations must follow the workflow in this document and any stricter re
 8. Delete a working branch only after it has been merged and is no longer needed, and only when authorized by repository policy.
 9. Never force-push or rewrite shared history unless a maintainer explicitly authorizes it.
 
-### 4.3 Branch naming
+### 4.4 Branch naming
 
 Use the format:
 
