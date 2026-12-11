@@ -104,8 +104,8 @@ export function registerSectionClips(
       splitDepth: 0,
 
       active: true,
-      // Arrangement sections play once by default; looping is an explicit clip action.
-      loopEnabled: false,
+      // Clips loop by default; the clip's Loop button switches it off.
+      loopEnabled: true,
     };
 
     changed = true;
