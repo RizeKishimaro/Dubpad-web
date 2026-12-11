@@ -1511,6 +1511,13 @@ class AudioEngine {
       mixNode.disconnect();
       diagnosticAnalyser?.disconnect();
       diagnosticSilence?.disconnect();
+      this.recordPlaybackDebug(clip.id, "ended", "primary-source-ended", {
+        stem: clip.stem,
+        generationAtSchedule: generation,
+        currentGeneration: this.generation,
+        remainingTrailingSources: this.trailingSources.get(clip.id)?.size ?? 0,
+        continuationActive: this.clipExtensions.has(clip.id),
+      });
 
       // Ignore callbacks from an earlier playback generation.
       if (generation !== this.generation ||
