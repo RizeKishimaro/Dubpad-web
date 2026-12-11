@@ -2274,3 +2274,10 @@ class AudioEngine {
 }
 
 export const audioEngine = new AudioEngine();
+
+if (import.meta.env.DEV) {
+  Object.defineProperty(window, "__DUBPAD_AUDIO_DEBUG__", {
+    configurable: true,
+    value: () => audioEngine.getDiagnostics(),
+  });
+}
