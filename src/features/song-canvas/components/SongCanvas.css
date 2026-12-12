@@ -349,3 +349,8 @@
   background-position-x: calc(var(--arrangement-left) - 22px);
   background-position-y: -22px;
 }
+
+/* Room under the last row so it can scroll fully clear of the footer. */
+.arrangement-scroll__content {
+  padding-bottom: 90px;
+}
