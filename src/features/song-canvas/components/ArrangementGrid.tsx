@@ -728,17 +728,16 @@ export function ArrangementGrid({
   const sectionRowById = new Map(
     orderedSectionIds.map((sectionId, index) => [sectionId, index + 1]),
   );
-  const isLoadingPreview = project.status === "separating" && activeClips.length === 0;
   const rowCount = project.status === "separating"
     ? Math.max(21, orderedSectionIds.length)
     : Math.max(1, orderedSectionIds.length);
 
   return (
     <section
-      className={`arrangement-grid ${project.status === "separating" ? "is-processing" : ""} ${isLoadingPreview ? "is-loading-preview" : ""}`}
+      className={`arrangement-grid ${project.status === "separating" ? "is-processing" : ""}`}
       aria-label="Song arrangement"
       style={{
-        "--arrangement-rows": isLoadingPreview ? 22 : rowCount,
+        "--arrangement-rows": rowCount,
       } as CSSProperties}
     >
       <div
@@ -746,7 +745,7 @@ export function ArrangementGrid({
         aria-hidden="true"
       >
         {Array.from(
-          { length: isLoadingPreview ? 23 : rowCount },
+          { length: rowCount },
           (_, index) => (
             <span key={index}>
               {String(index + 1).padStart(2, "0")}
@@ -778,11 +777,6 @@ export function ArrangementGrid({
           />
         ))}
       </div>
-      {isLoadingPreview && (
-        <div className="arrangement-loading-footer" aria-hidden="true">
-          <span>DUB<br />PAD</span>
-        </div>
-      )}
     </section>
   );
 }
