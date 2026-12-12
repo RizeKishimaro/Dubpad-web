@@ -146,3 +146,17 @@ export function isSelectModifierPressed(
 ) {
   return isMac ? keys.metaKey : keys.ctrlKey;
 }
+
+/**
+ * What a click on a bar does to its stem's selection. A plain click selects
+ * only that bar, Cmd/Ctrl+Click adds or removes it, and a click with any
+ * other key held (Ctrl on a Mac is a right-click) leaves the selection alone.
+ */
+export function barClickAction(
+  keys: { metaKey: boolean; ctrlKey: boolean; shiftKey: boolean; altKey: boolean },
+  isMac: boolean,
+): "select" | "toggle" | "none" {
+  if (isSelectModifierPressed(keys, isMac)) return "toggle";
+  if (keys.metaKey || keys.ctrlKey || keys.shiftKey || keys.altKey) return "none";
+  return "select";
+}

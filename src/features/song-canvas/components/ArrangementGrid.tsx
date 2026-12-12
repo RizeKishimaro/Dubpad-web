@@ -29,10 +29,11 @@ import {
 } from "../../../stores/transport.store";
 
 import {
+  barClickAction,
   isMacPlatform,
   isSelectableBarRow,
-  isSelectModifierPressed,
   readPlatform,
+  replaceStemSelection,
   toggleBarSelection,
   useIsBarSelected,
 } from "../../../stores/selection.store";
@@ -419,12 +420,15 @@ function SectionClip({
       data-clip-id={clip.id}
       onClick={(event) => {
         selectClip(clip.id);
-        // Group play: Cmd+Click (Mac) or Ctrl+Click (Windows, Linux) adds the
-        // whole bar to its stem's selection, or takes it out. Clicks on the
-        // tile's buttons never reach here.
-        if (selectable && isSelectModifierPressed(event, isMacPlatform(readPlatform()))) {
-          toggleBarSelection(clip.stem, clip.sectionId);
-        }
+        // Group play: a plain click makes this whole bar its stem's only
+        // selected bar. Cmd+Click (Mac) or Ctrl+Click (Windows, Linux) adds it
+        // to its stem's selection, or takes it out. Other stems keep theirs.
+        // Clicks on the tile's buttons never reach here.
+        if (!selectable) return;
+
+        const action = barClickAction(event, isMacPlatform(readPlatform()));
+        if (action === "toggle") toggleBarSelection(clip.stem, clip.sectionId);
+        if (action === "select") replaceStemSelection(clip.stem, [clip.sectionId]);
       }}
       style={{
         // UI copy: 1px in from the grid line on the left, 1px short of the next one.

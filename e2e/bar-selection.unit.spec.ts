@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 
 import {
+  barClickAction,
   barsCoveredByBox,
   clearAllBarSelections,
   getBarSelectionState,
@@ -167,4 +168,32 @@ test("a box only reaches a column when it overlaps it", () => {
   expect(boxReachesColumn(bass, box(190, 224))).toBe(false);
   // Below the last row.
   expect(boxReachesColumn(bass, box(190, 300, 950, 1000))).toBe(false);
+});
+
+test("a plain click selects only that bar, Cmd/Ctrl+Click adds or removes it", () => {
+  const keys = (held: Partial<Record<"metaKey" | "ctrlKey" | "shiftKey" | "altKey", boolean>>) => ({
+    metaKey: false, ctrlKey: false, shiftKey: false, altKey: false, ...held,
+  });
+
+  // Mac
+  expect(barClickAction(keys({}), true)).toBe("select");
+  expect(barClickAction(keys({ metaKey: true }), true)).toBe("toggle");
+  expect(barClickAction(keys({ ctrlKey: true }), true)).toBe("none");
+  expect(barClickAction(keys({ shiftKey: true }), true)).toBe("none");
+  expect(barClickAction(keys({ altKey: true }), true)).toBe("none");
+  // Windows and Linux
+  expect(barClickAction(keys({}), false)).toBe("select");
+  expect(barClickAction(keys({ ctrlKey: true }), false)).toBe("toggle");
+  expect(barClickAction(keys({ metaKey: true }), false)).toBe("none");
+});
+
+test("a plain click replaces that stem's selection and leaves the other stems alone", () => {
+  replaceStemSelection("drums", ["bar-2", "bar-4"]);
+  replaceStemSelection("bass", ["bar-5"]);
+
+  // What a plain click on drums bar 5 does.
+  replaceStemSelection("drums", ["bar-5"]);
+
+  expect(getBarSelectionState().drums).toEqual(["bar-5"]);
+  expect(getBarSelectionState().bass).toEqual(["bar-5"]);
 });
