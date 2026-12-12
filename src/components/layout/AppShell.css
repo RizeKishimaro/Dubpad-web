@@ -9,8 +9,12 @@
   overflow: hidden;
 }
 
-/* The grid and the import box share one anchor: a crosshair at the centre
-   of the screen, rounded down to a whole pixel. The grid tile draws its
+/* The grid and the import box share one anchor: a crosshair near the centre
+   of the screen. Across, it is the centre rounded down to a whole pixel,
+   which matches the song screen's grid (its arrangement starts 405px, 9
+   tiles, left of centre). Down, it is the centre rounded to a whole tile,
+   so the grid lines start at the top of the window like the song screen's
+   and the grid doesn't jump when a song is loaded. The grid tile draws its
    lines through the middle of a 45px tile, so an offset of 22px (not 22.5px)
    puts each line on one whole pixel. The box's top-left corner sits 6 tiles
    left and 6 tiles up from the anchor, so it always lands on a crosshair.
@@ -18,7 +22,7 @@
    line on all four sides (the border is drawn inside the box's size). */
 .app-shell__import-overlay {
   --import-anchor-x: round(down, 50vw, 1px);
-  --import-anchor-y: round(down, 50dvh, 1px);
+  --import-anchor-y: round(nearest, 50dvh, 45px);
 
   position: absolute;
   inset: 0;
