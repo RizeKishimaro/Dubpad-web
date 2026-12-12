@@ -30,8 +30,8 @@
 }
 
 .transport-bar .transport-bar__play {
-  background: #f0441e;
-  border-color: #f0441e;
+  background: #FF3300;
+  border-color: #FF3300;
 }
 
 .transport-bar__timeline {
@@ -52,7 +52,7 @@
 
 .transport-bar__progress-fill {
   height: 100%;
-  background: #f0441e;
+  background: #FF3300;
   transform: scaleX(0);
   transform-origin: left center;
 }

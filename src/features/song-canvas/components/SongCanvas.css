@@ -109,11 +109,11 @@
 .song-canvas__processing progress {
   width: min(150px, 20vw);
   height: 5px;
-  accent-color: #e64b32;
+  accent-color: #FF3300;
 }
 
 .song-canvas__processing--error {
-  color: #a33327;
+  color: #FF3300;
 }
 
 /* =========================================
