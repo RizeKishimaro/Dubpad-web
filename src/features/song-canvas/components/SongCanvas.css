@@ -109,11 +109,11 @@
 .song-canvas__processing progress {
   width: min(150px, 20vw);
   height: 5px;
-  accent-color: #e64b32;
+  accent-color: #FF3300;
 }
 
 .song-canvas__processing--error {
-  color: #a33327;
+  color: #FF3300;
 }
 
 /* =========================================
@@ -348,4 +348,9 @@
 .song-canvas__tracks::before {
   background-position-x: calc(var(--arrangement-left) - 22px);
   background-position-y: -22px;
+}
+
+/* Room under the last row so it can scroll fully clear of the footer. */
+.arrangement-scroll__content {
+  padding-bottom: 90px;
 }

@@ -102,7 +102,7 @@
   width: 4px;
   height: 4px;
   border-radius: 50%;
-  background: rgba(38, 82, 148, 0.7);
+  background: rgba(46, 137, 255, 0.7);
 }
 
 .timeline-marker--downbeat::after {
@@ -111,7 +111,7 @@
   width: 6px;
   height: 6px;
   border-radius: 0;
-  background: #e64b32;
+  background: #FF3300;
 }
 
 .timeline-marker__label {
@@ -149,7 +149,7 @@
 }
 
 .arrangement-clip-wrapper.is-selected .arrangement-clip {
-  outline: 2px solid #963cff;
+  outline: 2px solid #2E89FF;
   outline-offset: 1px;
   z-index: 3;
 }
@@ -180,19 +180,19 @@
 /* Stem colors */
 
 .arrangement-clip--drums {
-  color: #e64b32;
+  color: #FF3300;
 }
 
 .arrangement-clip--bass {
-  color: #2868e8;
+  color: #2E89FF;
 }
 
 .arrangement-clip--other {
-  color: #e44d9b;
+  color: #FF2684;
 }
 
 .arrangement-clip--vocals {
-  color: #159b6a;
+  color: #13D47A;
 }
 
 
@@ -221,10 +221,10 @@
   opacity: 0.18;
 }
 
-.arrangement-processing-clip--drums { --stem-color: #e64b32; }
-.arrangement-processing-clip--bass { --stem-color: #2868e8; }
-.arrangement-processing-clip--other { --stem-color: #e44d9b; }
-.arrangement-processing-clip--vocals { --stem-color: #159b6a; }
+.arrangement-processing-clip--drums { --stem-color: #FF3300; }
+.arrangement-processing-clip--bass { --stem-color: #2E89FF; }
+.arrangement-processing-clip--other { --stem-color: #FF2684; }
+.arrangement-processing-clip--vocals { --stem-color: #13D47A; }
 
 @keyframes dubpad-wave-flow {
   to { background-position-x: 18px; }
@@ -513,18 +513,17 @@
   border-color: #1a1a1a;
 }
 
-/* Figma hover state: drop shadow 0 8px 12px rgba(0,0,0,0.32). */
-.arrangement-clip {
-  transition: box-shadow 120ms ease;
-}
-
+/* Figma hover state: 2px border in the stem colour, no shadow. The inner 1px
+   is the tile's own edge recoloured; the outer 1px is a hard ring just
+   outside the tile, over the grid line. Neither changes the tile's size. */
 .arrangement-clip:hover {
   z-index: 2;
-  box-shadow: 0 8px 12px rgba(0, 0, 0, 0.32);
+  border-color: currentColor;
+  box-shadow: 0 0 0 1px currentColor;
 }
 
 /* Rows normally clip anything that spills out of them, which would cut the
-   shadow off. Let the hovered row draw outside itself and sit on top. */
+   outer ring off. Let the hovered row draw outside itself and sit on top. */
 .arrangement-row:has(.arrangement-clip:hover) {
   content-visibility: visible;
   z-index: 5;
@@ -634,10 +633,10 @@
   display: none;
 }
 
-.arrangement-loading-cell--drums { --loading-stem-color: #e64b32; }
-.arrangement-loading-cell--bass { --loading-stem-color: #2868e8; }
-.arrangement-loading-cell--other { --loading-stem-color: #e44d9b; }
-.arrangement-loading-cell--vocals { --loading-stem-color: #159b6a; }
+.arrangement-loading-cell--drums { --loading-stem-color: #FF3300; }
+.arrangement-loading-cell--bass { --loading-stem-color: #2E89FF; }
+.arrangement-loading-cell--other { --loading-stem-color: #FF2684; }
+.arrangement-loading-cell--vocals { --loading-stem-color: #13D47A; }
 
 @keyframes dubpad-loading-opacity {
   from { opacity: 0.5; }
@@ -651,27 +650,4 @@
   }
 }
 
-.arrangement-grid.is-loading-preview .arrangement-loading-footer {
-  position: absolute;
-  top: calc(21 * var(--canvas-grid-size));
-  left: 0;
-  z-index: 4;
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  width: var(--arrangement-width);
-  height: var(--canvas-grid-size);
-  padding: 3px 10px 3px 0;
-  background: #1a1a1a;
-  color: #f1e9dc;
-}
-
-.arrangement-grid.is-loading-preview .arrangement-loading-footer span {
-  font-family: var(--ui-font, ui-monospace, monospace);
-  font-size: 25px;
-  font-weight: 700;
-  line-height: 0.78;
-  letter-spacing: -1.8px;
-  text-align: left;
-}
 

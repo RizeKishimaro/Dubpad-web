@@ -27,6 +27,7 @@ import {
 } from "../../stores/project.store";
 
 import { SongCanvas } from "../../features/song-canvas/components/SongCanvas";
+import { DubpadFooter } from "../../features/song-canvas/components/DubpadFooter";
 import { getArrangementRenderCount } from "../../features/song-canvas/components/arrangementMetrics";
 
 import "./AppShell.css";
@@ -493,6 +494,8 @@ export function AppShell() {
           />
         </div>
       )}
+
+      <DubpadFooter />
     </div>
   );
 }
