@@ -131,6 +131,7 @@ function ClipControls({
     event.stopPropagation();
     selectClip(clip.id);
     splitClip(clip.id);
+    audioEngine.stopRemovedClips();
   };
 
   const handleLink = (event: MouseEvent<HTMLButtonElement>) => {
@@ -138,6 +139,7 @@ function ClipControls({
 
     if (canLink) {
       linkClips(clip.id);
+      audioEngine.stopRemovedClips();
     }
   };
 
