@@ -15,6 +15,14 @@ import {
   sourceRangeMatchesTimeline,
 } from "./sourceMapping";
 import { selectSynchronizedPlaybackGroup } from "./playbackGroup";
+import {
+  buildBarGrid,
+  loopLength,
+  nextBarLine,
+  repeatIndexAt,
+  repeatStart,
+  type BarGrid,
+} from "./barGrid";
 
 import {
   getClipState,
@@ -47,6 +55,43 @@ type SharedTransportClock = {
   playbackGeneration: number;
   loopBoundaries?: { startFrame: number; endFrame: number };
 };
+
+/**
+ * Where a pad piece sits on the master clock. Repeat k starts at
+ * `start + k * length` (master-timeline seconds), computed, never accumulated.
+ */
+type PadPlan = {
+  start: number;
+  length: number;
+  /** First repeat to play; later than 0 after a resume mid-loop. */
+  firstIndex: number;
+  /** Last repeat to play: Infinity while looping, fixed once Loop is off. */
+  lastIndex: number;
+};
+
+/** One playing pad piece: many one-shot sources, one record, one gain node. */
+type PadPlayback = PadPlan & {
+  clipId: string;
+  stem: StemName;
+  buffer: AudioBuffer;
+  /** Offset of the piece's first frame in its buffer, seconds. */
+  sourceStart: number;
+  /** Audio played per repeat: at most one loop length. */
+  playLength: number;
+  nextIndex: number;
+  queued: Map<AudioBufferSourceNode, number>;
+  mix: GainNode;
+  diagnosticAnalyser: AnalyserNode | null;
+  diagnosticSilence: GainNode | null;
+  generation: number;
+};
+
+/** Repeats are queued at least this far ahead, whatever the piece size. */
+const PAD_LOOKAHEAD_SECONDS = 2;
+/** Top-up timer. A timer, not requestAnimationFrame, so hidden tabs keep it. */
+const PAD_TOPUP_INTERVAL_MS = 250;
+/** A press never lands on a bar line closer than this. */
+const PAD_MINIMUM_LEAD_SECONDS = 0.03;
 
 class AudioEngine {
   private sources = new Map<string, AudioBufferSourceNode>();
@@ -115,6 +160,11 @@ class AudioEngine {
   /** Exact clips participating in the current same-stem audition. */
   private synchronizedAuditionClipIds = new Set<string>();
   private pausedLocalOffsets = new Map<string, number>();
+  private padPlaybacks = new Map<string, PadPlayback>();
+  /** Pad plans kept across a global pause, so resume comes back in phase. */
+  private pausedPads = new Map<string, PadPlan>();
+  private padTimer: ReturnType<typeof setTimeout> | null = null;
+  private barGridCache: { bars: unknown; grid: BarGrid | null } | null = null;
   private mutedStems = new Set<StemName>();
   private soloedStems = new Set<StemName>();
   private allTracksMuted = false;
@@ -849,6 +899,11 @@ class AudioEngine {
   }
 
   setClipLoop(clipId: string, enabled: boolean) {
+    const pad = this.padPlaybacks.get(clipId);
+    if (pad) {
+      this.setPadLoop(pad, enabled);
+      return;
+    }
     const source = this.sources.get(clipId);
     const storedClip = getClipState().clips[clipId];
     // The clip store is updated by the UI before this method is called, so
@@ -1891,6 +1946,10 @@ class AudioEngine {
 
   private stopSource(clipId: string) {
     this.clipExtensions.delete(clipId);
+    if (this.padPlaybacks.has(clipId)) {
+      this.stopPad(clipId);
+      return;
+    }
     const trailing = this.trailingSources.get(clipId);
     if (trailing) {
       for (const extra of trailing) {
@@ -1979,6 +2038,18 @@ class AudioEngine {
     // server-owned segment audio before deciding whether playback can start.
     clip = getClipState().clips[clipId];
     if (!clip?.active) return;
+
+    // Pad play: a clip pressed while something plays starts at the next bar
+    // line and loops on its exact share of the master bar. Whole-song
+    // (arrangement) playback keeps the timeline path below.
+    const grid = this.mode === "arrangement" ? null : this.getBarGrid();
+    if (grid) {
+      await this.playPadClip(clip, grid, generation, requestId, context, {
+        requestStartedAtMs, resumeDurationMs,
+      });
+      return;
+    }
+
     try {
       const audibleAt = this.mode === null ? clip.startTime : this.getPosition();
       if (!this.getClipBuffer(clip) && !this.audibleRangeReady(clip, audibleAt)) {
@@ -2138,6 +2209,15 @@ class AudioEngine {
     this.generation++;
     if (this.groupClock) this.groupClock.playbackGeneration = this.generation;
     this.cancelClock();
+    this.pausedPads.clear();
+    for (const [clipId, pad] of this.padPlaybacks) {
+      this.pausedPads.set(clipId, {
+        start: pad.start,
+        length: pad.length,
+        firstIndex: pad.firstIndex,
+        lastIndex: pad.lastIndex,
+      });
+    }
     this.stopAllSources();
 
     updateTransport({
@@ -2174,10 +2254,19 @@ class AudioEngine {
       await Promise.all([...dueSections].map((sectionId) =>
         this.scheduleSection(sectionId, generation, resumeStartAt)));
     } else {
+      const grid = this.getBarGrid();
       for (const clipId of this.activeClipIds) {
         const clip = getClipState().clips[clipId];
         if (!clip?.active) {
           this.activeClipIds.delete(clipId);
+          continue;
+        }
+        if (grid) {
+          // Paused pads come back in phase; clips pressed while paused start
+          // at the first bar line after resume.
+          const plan = this.pausedPads.get(clipId) ??
+            this.padPlanFor(clip, grid, nextBarLine(grid, resumePosition));
+          void this.resumePad(clip, plan, generation);
           continue;
         }
         this.scheduleClip(
@@ -2191,6 +2280,7 @@ class AudioEngine {
       }
     }
 
+    this.pausedPads.clear();
     this.syncTransport();
 
     if (this.sources.size > 0 || this.mode === "arrangement") {
@@ -2211,6 +2301,7 @@ class AudioEngine {
       }
       this.localPlaybackClipIds.clear();
       this.pausedLocalOffsets.clear();
+      this.pausedPads.clear();
       updateTransport({ currentTime: nextPosition });
       return;
     }
@@ -2218,6 +2309,7 @@ class AudioEngine {
     this.generation++;
     this.localPlaybackClipIds.clear();
     this.pausedLocalOffsets.clear();
+    this.pausedPads.clear();
     this.cancelClock();
     this.stopAllSources();
     if (this.mode === "arrangement") {
@@ -2284,6 +2376,7 @@ class AudioEngine {
     this.synchronizedAuditionStem = null;
     this.synchronizedAuditionClipIds.clear();
     this.pausedLocalOffsets.clear();
+    this.pausedPads.clear();
 
     this.activeClipIds.clear();
 
@@ -2295,6 +2388,343 @@ class AudioEngine {
     this.sectionRetryCount.clear();
 
     resetTransport();
+  }
+
+  /**
+   * Stop any playing clip that no longer exists in the clip store, e.g. after
+   * Cut, Join or Split all replaced it with other clips.
+   */
+  stopRemovedClips() {
+    const clips = getClipState().clips;
+    const playing = new Set([...this.activeClipIds, ...this.sources.keys(), ...this.pendingClipRequests.keys()]);
+    for (const clipId of playing) {
+      if (!clips[clipId]?.active) this.pauseClip(clipId);
+    }
+  }
+
+  // ---- Pad playback: next-bar-line starts and exact-length restart loops ----
+
+  private getBarGrid(): BarGrid | null {
+    const timeline = getProjectState().masterTimeline;
+    if (!timeline) return null;
+    if (this.barGridCache?.bars !== timeline.bars) {
+      this.barGridCache = {
+        bars: timeline.bars,
+        grid: buildBarGrid(timeline.bars, timeline.sampleRate),
+      };
+    }
+    return this.barGridCache.grid;
+  }
+
+  /** First and last clips of the song play once: they often hold noise. */
+  private isEdgeSection(sectionId: string): boolean {
+    const sections = getProjectState().sections;
+    if (sections.length < 3) return true;
+    let first = sections[0];
+    let last = sections[0];
+    for (const section of sections) {
+      if (section.startSample < first.startSample) first = section;
+      if (section.startSample > last.startSample) last = section;
+    }
+    return sectionId === first.id || sectionId === last.id;
+  }
+
+  private padPlanFor(clip: AudioClip, grid: BarGrid, start: number): PadPlan {
+    const ownLength = clip.endTime - clip.startTime;
+    const edge = this.isEdgeSection(clip.sectionId);
+    const length = edge
+      ? ownLength
+      : loopLength(grid, ownLength, getProjectState().segmentSize !== "10sec");
+    return {
+      start,
+      length,
+      firstIndex: 0,
+      lastIndex: clip.loopEnabled && !edge ? Infinity : 0,
+    };
+  }
+
+  /** AudioContext time at which the master clock reaches `position`. */
+  private positionToContextTime(position: number): number {
+    const clock = this.groupClock;
+    if (!clock) return Number.NaN;
+    return clock.scheduledContextTime + (position - clock.sourcePositionFrames / clock.sampleRate);
+  }
+
+  private async loadPadBuffer(clip: AudioClip): Promise<AudioBuffer | null> {
+    // A looping piece needs every frame it repeats, so load it whole.
+    return this.getClipBuffer(clip) ?? await this.getClipBufferAsync(clip, {
+      full: true, priority: 0, timelinePosition: clip.startTime, reason: "playback",
+    });
+  }
+
+  private async playPadClip(
+    requested: AudioClip,
+    grid: BarGrid,
+    generation: number,
+    requestId: number,
+    context: AudioContext,
+    startMeasurement: { requestStartedAtMs: number; resumeDurationMs: number },
+  ) {
+    let buffer: AudioBuffer | null;
+    try {
+      buffer = await this.loadPadBuffer(requested);
+    } catch (error) {
+      if (import.meta.env.DEV) console.error("[Audio timing] segment load failed", { clipId: requested.id, error });
+      if (this.pendingClipRequests.get(requested.id) === requestId) this.pendingClipRequests.delete(requested.id);
+      return;
+    }
+    if (generation !== this.generation || this.pendingClipRequests.get(requested.id) !== requestId) return;
+    this.pendingClipRequests.delete(requested.id);
+    const clip = getClipState().clips[requested.id];
+    if (!clip?.active || !buffer || this.activeClipIds.has(clip.id)) return;
+
+    const scheduleAt = context.currentTime + PAD_MINIMUM_LEAD_SECONDS;
+    let start: number;
+    if (this.mode === null) {
+      // The first clip starts straight away, from its own start, and starts
+      // the master clock at its place in the song.
+      this.mode = "clip";
+      this.duration = this.getArrangementDuration();
+      this.beginTimeline(clip.startTime, scheduleAt);
+      start = clip.startTime;
+    } else {
+      if (this.duration === 0) this.duration = this.getArrangementDuration();
+      if (this.globallyPaused) {
+        // Started at the first bar line after resume.
+        this.activeClipIds.add(clip.id);
+        this.syncTransport();
+        return;
+      }
+      start = nextBarLine(grid, this.getPositionAtContextTime(scheduleAt));
+    }
+
+    this.activeClipIds.add(clip.id);
+    this.pausedLocalOffsets.delete(clip.id);
+    if (import.meta.env.DEV) {
+      console.debug("[Audio timing] pad play request", {
+        clipId: clip.id, stem: clip.stem, clipStartTime: clip.startTime,
+        globalTimelinePosition: this.getPosition(), padStart: start,
+        requestToScheduleMs: performance.now() - startMeasurement.requestStartedAtMs,
+      });
+    }
+    if (!this.startPadPlayback(clip, buffer, this.padPlanFor(clip, grid, start), this.generation)) {
+      this.activeClipIds.delete(clip.id);
+    }
+    this.syncTransport();
+    if (this.activeClipIds.size > 0) this.startClock();
+  }
+
+  private async resumePad(clip: AudioClip, plan: PadPlan, generation: number) {
+    let buffer: AudioBuffer | null = null;
+    try {
+      buffer = await this.loadPadBuffer(clip);
+    } catch (error) {
+      console.error("[Audio playback] Could not load pad audio on resume:", error);
+    }
+    if (generation !== this.generation || this.globallyPaused ||
+      !this.activeClipIds.has(clip.id) || this.padPlaybacks.has(clip.id)) return;
+    const current = getClipState().clips[clip.id];
+    const resumed = { ...plan };
+    if (current && !current.loopEnabled && resumed.lastIndex === Infinity) {
+      // Loop was switched off while paused: finish the repeat in progress.
+      resumed.lastIndex = Math.max(resumed.firstIndex,
+        repeatIndexAt(plan.start, plan.length, this.getPosition()));
+    }
+    if (!current?.active || !buffer ||
+      !this.startPadPlayback(current, buffer, resumed, generation)) {
+      this.activeClipIds.delete(clip.id);
+      this.localPlaybackClipIds.delete(clip.id);
+    }
+    this.syncTransport();
+    if (this.activeClipIds.size > 0) this.startClock();
+  }
+
+  /** Create the piece's record and queue its first repeats. */
+  private startPadPlayback(clip: AudioClip, buffer: AudioBuffer, plan: PadPlan, generation: number): boolean {
+    const context = getAudioContext();
+    const sourceRate = getProjectState().completedSections[clip.sectionId]?.sampleRate ?? buffer.sampleRate;
+    const startFrame = mapSourceSampleRate(clip.sourceStartSample, sourceRate, buffer.sampleRate);
+    const mappedEnd = mapSourceSampleRate(clip.sourceEndSample, sourceRate, buffer.sampleRate);
+    if (startFrame === null || mappedEnd === null) return false;
+    const endFrame = Math.min(buffer.length, mappedEnd);
+    if (endFrame <= startFrame) return false;
+
+    // Resume mid-loop: begin with the repeat playing at the clock's position.
+    const firstIndex = Math.max(plan.firstIndex,
+      repeatIndexAt(plan.start, plan.length, this.getPositionAtContextTime(context.currentTime)));
+    if (firstIndex > plan.lastIndex) return false;
+
+    this.advanceClipGeneration(clip.id);
+    const mix = context.createGain();
+    mix.gain.value = this.effectiveStemGain(clip.stem);
+    mix.connect(context.destination);
+    let diagnosticAnalyser: AnalyserNode | null = null;
+    let diagnosticSilence: GainNode | null = null;
+    if (import.meta.env.DEV) {
+      // Same development-only tap as timeline sources.
+      diagnosticAnalyser = context.createAnalyser();
+      diagnosticAnalyser.fftSize = 4096;
+      diagnosticAnalyser.smoothingTimeConstant = 0;
+      diagnosticSilence = context.createGain();
+      diagnosticSilence.gain.value = 0;
+      mix.connect(diagnosticAnalyser);
+      diagnosticAnalyser.connect(diagnosticSilence);
+      diagnosticSilence.connect(context.destination);
+    }
+
+    const sourceStart = startFrame / buffer.sampleRate;
+    const pad: PadPlayback = {
+      ...plan,
+      firstIndex,
+      clipId: clip.id,
+      stem: clip.stem,
+      buffer,
+      sourceStart,
+      playLength: Math.min(plan.length, (endFrame - startFrame) / buffer.sampleRate),
+      nextIndex: firstIndex,
+      queued: new Map(),
+      mix,
+      diagnosticAnalyser,
+      diagnosticSilence,
+      generation,
+    };
+    this.padPlaybacks.set(clip.id, pad);
+    this.topUpPad(pad, true);
+    const handle = pad.queued.keys().next().value as AudioBufferSourceNode | undefined;
+    if (!handle) {
+      this.stopPad(clip.id);
+      return false;
+    }
+
+    // One stable entry per piece: the button, playhead and clock read these,
+    // and they never change from one repeat to the next.
+    this.sources.set(clip.id, handle);
+    this.sourceMixNodes.set(clip.id, { stem: clip.stem, node: mix, diagnosticAnalyser, diagnosticSilence });
+    this.sourceSchedules.set(clip.id, {
+      scheduledTime: this.positionToContextTime(plan.start),
+      sourceOffset: sourceStart,
+      playbackRate: 1,
+      sourceStart,
+      sourceEnd: sourceStart + pad.playLength,
+      loop: pad.lastIndex === Infinity,
+      timelinePositionAtStart: plan.start,
+      groupId: this.getGroupId(),
+      generation,
+      clipGeneration: this.clipPlaybackGenerations.get(clip.id) ?? 0,
+    });
+    this.localPlaybackClipIds.add(clip.id);
+    this.recordPlaybackDebug(clip.id, "playing", "pad-playback-started", {
+      stem: clip.stem, start: plan.start, length: plan.length, firstIndex,
+      lastIndex: plan.lastIndex, playLength: pad.playLength,
+    });
+    this.ensurePadTimer();
+    return true;
+  }
+
+  /** Queue every repeat that starts within the look-ahead. */
+  private topUpPad(pad: PadPlayback, force = false) {
+    if (pad.generation !== this.generation || this.globallyPaused ||
+      this.padPlaybacks.get(pad.clipId) !== pad || !this.groupClock) return;
+    const context = getAudioContext();
+    const horizon = context.currentTime + PAD_LOOKAHEAD_SECONDS;
+    // The clock does not run before its scheduled start (e.g. just after resume).
+    const earliest = Math.max(context.currentTime + 0.01, this.groupClock.scheduledContextTime);
+    while (pad.nextIndex <= pad.lastIndex) {
+      const index = pad.nextIndex;
+      let when = this.positionToContextTime(repeatStart(pad.start, pad.length, index));
+      if (!Number.isFinite(when)) return;
+      if (when > horizon && !(force && pad.queued.size === 0)) break;
+      pad.nextIndex++;
+      let offset = 0;
+      if (when < earliest) {
+        // Late (resume mid-repeat, or a starved queue): join in phase.
+        offset = earliest - when;
+        when = earliest;
+      }
+      const duration = pad.playLength - offset;
+      if (duration <= 1 / pad.buffer.sampleRate) continue;
+      const source = context.createBufferSource();
+      source.buffer = pad.buffer;
+      source.playbackRate.value = 1;
+      source.connect(pad.mix);
+      source.start(when, pad.sourceStart + offset, duration);
+      pad.queued.set(source, index);
+      source.onended = () => this.handlePadRepeatEnded(pad, source);
+    }
+  }
+
+  private handlePadRepeatEnded(pad: PadPlayback, source: AudioBufferSourceNode) {
+    source.disconnect();
+    pad.queued.delete(source);
+    if (this.padPlaybacks.get(pad.clipId) !== pad) return;
+    // The end of one repeat is not the clip stopping while more are due.
+    if (pad.queued.size > 0 || pad.nextIndex <= pad.lastIndex) return;
+    this.recordPlaybackDebug(pad.clipId, "ended", "pad-last-repeat-ended", { lastIndex: pad.lastIndex });
+    this.stopPad(pad.clipId);
+    this.activeClipIds.delete(pad.clipId);
+    this.localPlaybackClipIds.delete(pad.clipId);
+    this.syncTransport();
+  }
+
+  private setPadLoop(pad: PadPlayback, enabled: boolean) {
+    if (this.globallyPaused) return;
+    const edge = this.isEdgeSection(getClipState().clips[pad.clipId]?.sectionId ?? "");
+    if (enabled && !edge) {
+      pad.lastIndex = Infinity;
+      this.topUpPad(pad);
+    } else if (!enabled) {
+      // The repeat in progress finishes; every queued repeat after it is cancelled.
+      pad.lastIndex = Math.max(pad.firstIndex,
+        repeatIndexAt(pad.start, pad.length, this.getPosition()));
+      for (const [source, index] of pad.queued) {
+        if (index <= pad.lastIndex) continue;
+        source.onended = null;
+        try { source.stop(); } catch { /* not started */ }
+        source.disconnect();
+        pad.queued.delete(source);
+      }
+      pad.nextIndex = Math.min(pad.nextIndex, pad.lastIndex + 1);
+      if (pad.queued.size === 0) {
+        this.stopPad(pad.clipId);
+        this.activeClipIds.delete(pad.clipId);
+        this.localPlaybackClipIds.delete(pad.clipId);
+      }
+    }
+    const schedule = this.sourceSchedules.get(pad.clipId);
+    if (schedule) schedule.loop = pad.lastIndex === Infinity;
+    this.syncTransport();
+  }
+
+  private stopPad(clipId: string) {
+    const pad = this.padPlaybacks.get(clipId);
+    if (!pad) return;
+    this.padPlaybacks.delete(clipId);
+    for (const source of pad.queued.keys()) {
+      source.onended = null;
+      try { source.stop(); } catch { /* already ended */ }
+      source.disconnect();
+    }
+    pad.queued.clear();
+    pad.mix.disconnect();
+    pad.diagnosticAnalyser?.disconnect();
+    pad.diagnosticSilence?.disconnect();
+    this.sources.delete(clipId);
+    this.sourceMixNodes.delete(clipId);
+    this.sourceSchedules.delete(clipId);
+    if (this.padPlaybacks.size === 0 && this.padTimer !== null) {
+      clearTimeout(this.padTimer);
+      this.padTimer = null;
+    }
+  }
+
+  private ensurePadTimer() {
+    if (this.padTimer !== null) return;
+    const tick = () => {
+      this.padTimer = null;
+      for (const pad of this.padPlaybacks.values()) this.topUpPad(pad);
+      if (this.padPlaybacks.size > 0) this.padTimer = setTimeout(tick, PAD_TOPUP_INTERVAL_MS);
+    };
+    this.padTimer = setTimeout(tick, PAD_TOPUP_INTERVAL_MS);
   }
 
   private getCurrentSourceOffset(clipId: string): number {

@@ -70,7 +70,10 @@ export function TrackHeader({ type }: TrackHeaderProps) {
     refreshGlobalState(value => value + 1);
   };
   const cutAll = () => {
-    if (hasActiveClips) splitAllActiveClips();
+    if (hasActiveClips) {
+      splitAllActiveClips();
+      audioEngine.stopRemovedClips();
+    }
   };
   const toggleAllMute = () => {
     audioEngine.setAllTracksMuted(!audioEngine.areAllTracksMuted());
