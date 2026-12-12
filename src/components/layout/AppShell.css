@@ -13,7 +13,9 @@
    of the screen, rounded down to a whole pixel. The grid tile draws its
    lines through the middle of a 45px tile, so an offset of 22px (not 22.5px)
    puts each line on one whole pixel. The box's top-left corner sits 6 tiles
-   left and 4 tiles up from the anchor, so it always lands on a crosshair. */
+   left and 6 tiles up from the anchor, so it always lands on a crosshair.
+   The box is 13 x 9 tiles plus 1px, so its 1px border draws on the grid
+   line on all four sides (the border is drawn inside the box's size). */
 .app-shell__import-overlay {
   --import-anchor-x: round(down, 50vw, 1px);
   --import-anchor-y: round(down, 50dvh, 1px);
@@ -35,7 +37,9 @@
 .app-shell__import-overlay .audio-import {
   position: absolute;
   left: calc(var(--import-anchor-x) - 270px);
-  top: calc(var(--import-anchor-y) - 180px);
+  top: calc(var(--import-anchor-y) - 270px);
+  width: calc(13 * 45px + 1px);
+  height: calc(9 * 45px + 1px);
 
   pointer-events: auto;
 }
