@@ -40,6 +40,47 @@ export function autoScrollStep(
   return 0;
 }
 
+/** A rectangle measured from the arrangement grid's top-left corner. */
+export type GridBox = { left: number; right: number; top: number; bottom: number };
+
+/**
+ * Whether the drag box has reached a stem column. A column covers
+ * [left, right) across, so a box that only touches its right edge (the start
+ * of the gap) hasn't reached it.
+ */
+export function boxReachesColumn(column: GridBox, box: GridBox) {
+  return (
+    box.left < column.right && box.right >= column.left &&
+    box.top < column.bottom && box.bottom >= column.top
+  );
+}
+
+/**
+ * Lock-on for a drag that started beside the columns: the column the box
+ * reached first, which is the one nearest the start point among those it
+ * reaches. Null while it reaches none.
+ */
+export function firstColumnReached(columns: readonly GridBox[], box: GridBox, startX: number) {
+  let nearest: number | null = null;
+  let nearestDistance = Infinity;
+
+  for (let index = 0; index < columns.length; index++) {
+    const column = columns[index];
+    if (!boxReachesColumn(column, box)) continue;
+
+    const distance = startX < column.left
+      ? column.left - startX
+      : startX >= column.right ? startX - column.right + 1 : 0;
+
+    if (distance < nearestDistance) {
+      nearest = index;
+      nearestDistance = distance;
+    }
+  }
+
+  return nearest;
+}
+
 type DragState = {
   pointerId: number;
   startClientX: number;
@@ -49,7 +90,11 @@ type DragState = {
   startY: number;
   lastClientX: number;
   lastClientY: number;
-  /** The stem column the press started in, or null outside every column. */
+  /**
+   * The stem column this drag selects in: the one the press started in, or,
+   * for a press beside the columns, the first one the box reaches. Null until
+   * then.
+   */
   column: HTMLElement | null;
   stem: StemName | null;
   /** Cmd (Mac) or Ctrl (Windows, Linux) was held at the press. */
@@ -61,8 +106,10 @@ type DragState = {
 /**
  * Group play: select bars by dragging a box from the empty grid.
  *
- * - The drag box only selects bars in the stem column where the press
- *   started; a press outside every column draws no box and selects nothing.
+ * - The drag box only selects bars in one stem column: the one the press
+ *   started in, or for a press beside the columns (a gap, the margins, the
+ *   row numbers), the first column the box reaches. It locks onto that
+ *   column and never selects in another one.
  * - Presses on a tile or a button are left alone.
  * - A plain click on the empty grid clears every stem's selection.
  * - Dragging past the visible top or bottom scrolls the arrangement.
@@ -120,23 +167,61 @@ export function useBarSelectionDrag({
       };
     };
 
+    const measureColumn = (column: HTMLElement, gridRect: DOMRect): GridBox => {
+      const rect = column.getBoundingClientRect();
+
+      return {
+        left: rect.left - gridRect.left,
+        right: rect.right - gridRect.left,
+        top: rect.top - gridRect.top,
+        bottom: rect.bottom - gridRect.top,
+      };
+    };
+
     const updateBoxAndSelection = () => {
       const box = boxRef.current;
       const grid = getGrid();
-      if (!drag?.dragging || !drag.column || !drag.stem || !box || !grid) return;
+      if (!drag?.dragging || !box || !grid) return;
 
       const gridRect = grid.getBoundingClientRect();
       const x = drag.lastClientX - gridRect.left;
       const y = drag.lastClientY - gridRect.top;
-      const top = Math.min(drag.startY, y);
-      const bottom = Math.max(drag.startY, y);
-      const left = Math.min(drag.startX, x);
+      const dragBox: GridBox = {
+        left: Math.min(drag.startX, x),
+        right: Math.max(drag.startX, x),
+        top: Math.min(drag.startY, y),
+        bottom: Math.max(drag.startY, y),
+      };
 
-      box.style.left = `${Math.round(left)}px`;
-      box.style.top = `${Math.round(top)}px`;
-      box.style.width = `${Math.round(Math.abs(x - drag.startX))}px`;
-      box.style.height = `${Math.round(bottom - top)}px`;
+      box.style.left = `${Math.round(dragBox.left)}px`;
+      box.style.top = `${Math.round(dragBox.top)}px`;
+      box.style.width = `${Math.round(dragBox.right - dragBox.left)}px`;
+      box.style.height = `${Math.round(dragBox.bottom - dragBox.top)}px`;
       box.hidden = false;
+
+      if (!drag.column) {
+        // Started beside the columns: lock onto the first column the box reaches.
+        const columns = Array.from(grid.querySelectorAll<HTMLElement>(".arrangement-track[data-stem]"));
+        const reached = firstColumnReached(
+          columns.map((column) => measureColumn(column, gridRect)),
+          dragBox,
+          drag.startX,
+        );
+        if (reached === null) return;
+
+        drag.column = columns[reached];
+        drag.stem = (drag.column.dataset.stem as StemName | undefined) ?? null;
+      }
+
+      if (!drag.stem) return;
+
+      const column = measureColumn(drag.column, gridRect);
+      // Once locked, the box only ever selects in this column. If it's pulled
+      // back off the column, it covers no bars there.
+      if (!boxReachesColumn(column, dragBox)) {
+        replaceStemSelection(drag.stem, []);
+        return;
+      }
 
       const rowElements = Array.from(drag.column.children).filter(
         (element): element is HTMLElement =>
@@ -147,11 +232,10 @@ export function useBarSelectionDrag({
         selectable: row.dataset.selectable === "true",
       }));
       const rowHeight = rowElements[0]?.offsetHeight || ROW_HEIGHT_PX;
-      const columnTop = drag.column.getBoundingClientRect().top - gridRect.top;
 
       replaceStemSelection(
         drag.stem,
-        barsCoveredByBox(rows, top - columnTop, bottom - columnTop, rowHeight),
+        barsCoveredByBox(rows, dragBox.top - column.top, dragBox.bottom - column.top, rowHeight),
       );
     };
 
@@ -230,7 +314,7 @@ export function useBarSelectionDrag({
         if (moved < DRAG_THRESHOLD_PX) return;
 
         drag.dragging = true;
-        if (drag.column) drag.frame = requestAnimationFrame(autoScroll);
+        drag.frame = requestAnimationFrame(autoScroll);
       }
 
       updateBoxAndSelection();

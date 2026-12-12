@@ -12,7 +12,11 @@ import {
   toggleBarSelection,
   type SelectionRow,
 } from "../src/stores/selection.store";
-import { autoScrollStep } from "../src/features/song-canvas/hooks/useBarSelectionDrag";
+import {
+  autoScrollStep,
+  boxReachesColumn,
+  firstColumnReached,
+} from "../src/features/song-canvas/hooks/useBarSelectionDrag";
 
 const ROW = 45;
 
@@ -135,4 +139,32 @@ test("dragging near or past the visible edge scrolls, faster the further out", (
   expect(Math.abs(autoScrollStep(top - 200, top, bottom))).toBeGreaterThan(Math.abs(autoScrollStep(top + 10, top, bottom)));
   expect(autoScrollStep(bottom + 500, top, bottom)).toBe(20);
   expect(autoScrollStep(top - 500, top, bottom)).toBe(-20);
+});
+
+/** Four 180px stem columns with 45px gaps, rows from 0 to 900. */
+const columns = [0, 225, 450, 675].map((left) => ({ left, right: left + 180, top: 0, bottom: 900 }));
+const box = (left: number, right: number, top = 100, bottom = 300) => ({ left, right, top, bottom });
+
+test("a drag that starts in a gap locks onto the first column the box reaches", () => {
+  // Starts in the gap between drums (0-180) and bass (225-405).
+  expect(firstColumnReached(columns, box(190, 200), 190)).toBeNull();
+  expect(firstColumnReached(columns, box(190, 226), 190)).toBe(1);
+  expect(firstColumnReached(columns, box(170, 190), 190)).toBe(0);
+});
+
+test("a fast drag across several columns locks onto the one nearest its start", () => {
+  // Starts left of drums and jumps straight past bass in one move.
+  expect(firstColumnReached(columns, box(-40, 500), -40)).toBe(0);
+  // Starts right of vocals and jumps leftwards past other.
+  expect(firstColumnReached(columns, box(400, 900), 900)).toBe(3);
+});
+
+test("a box only reaches a column when it overlaps it", () => {
+  const bass = columns[1];
+  expect(boxReachesColumn(bass, box(225, 225))).toBe(true);
+  expect(boxReachesColumn(bass, box(405, 420))).toBe(false);
+  expect(boxReachesColumn(bass, box(404, 420))).toBe(true);
+  expect(boxReachesColumn(bass, box(190, 224))).toBe(false);
+  // Below the last row.
+  expect(boxReachesColumn(bass, box(190, 300, 950, 1000))).toBe(false);
 });
