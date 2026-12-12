@@ -1,0 +1,41 @@
+<svg width="232" height="70" viewBox="0 0 232 70" fill="none" xmlns="http://www.w3.org/2000/svg">
+<rect width="232" height="70" fill="#F5F5F5"/>
+<g id="Button / Mobile / Play">
+<g id="State=Default">
+<g id="Button 32">
+<rect x="19.5" y="19.5" width="31" height="31" fill="white"/>
+<rect x="19.5" y="19.5" width="31" height="31" stroke="#1A1A1A"/>
+<g id="Icon / Play">
+<path id="Glyph" d="M28.5 27L41.5 35L28.5 43V27Z" fill="#1A1A1A"/>
+</g>
+</g>
+</g>
+<g id="State=Hover">
+<g id="Button 32_2">
+<rect x="73.5" y="19.5" width="31" height="31" fill="#F1E9DC"/>
+<rect x="73.5" y="19.5" width="31" height="31" stroke="#1A1A1A"/>
+<g id="Icon / Play_2">
+<path id="Glyph_2" d="M82.5 27L95.5 35L82.5 43V27Z" fill="#1A1A1A"/>
+</g>
+</g>
+</g>
+<g id="State=Pressed">
+<g id="Button 32_3">
+<rect x="127.5" y="20.5" width="31" height="31" fill="#E2D6C2"/>
+<rect x="127.5" y="20.5" width="31" height="31" stroke="#1A1A1A"/>
+<g id="Icon / Play_3">
+<path id="Glyph_3" d="M136.5 28L149.5 36L136.5 44V28Z" fill="#1A1A1A"/>
+</g>
+</g>
+</g>
+<g id="State=Active">
+<g id="Button 32_4">
+<rect x="181.5" y="19.5" width="31" height="31" fill="#1A1A1A"/>
+<rect x="181.5" y="19.5" width="31" height="31" stroke="#1A1A1A"/>
+<g id="Icon / Play_4">
+<path id="Glyph_4" d="M190.5 27L203.5 35L190.5 43V27Z" fill="white"/>
+</g>
+</g>
+</g>
+</g>
+</svg>
