@@ -350,30 +350,6 @@
   background-position-y: -22px;
 }
 
-/* =========================================
-   FOOTER BAR (Figma "Footer bar.")
-   A dark 854 x 90 box stuck to the bottom of the window, spanning exactly
-   from the left edge of the Drums tiles (1px right of the first column
-   line) to the right edge of the Vocals tiles. Bars scroll underneath it.
-   ========================================= */
-.song-canvas__footer {
-  position: absolute;
-  bottom: 0;
-  left: calc(var(--arrangement-left) + 1px);
-  z-index: 30;
-  width: 854px;
-  height: 90px;
-  background: #2f2f2f;
-}
-
-/* The Figma logo SVG at its own size, 14px down and 753px in. */
-.song-canvas__footer-logo {
-  position: absolute;
-  top: 14px;
-  left: 753px;
-  display: block;
-}
-
 /* Room under the last row so it can scroll fully clear of the footer. */
 .arrangement-scroll__content {
   padding-bottom: 90px;
