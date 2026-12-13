@@ -25,6 +25,15 @@ export function orderGroupRows(
   return ordered.slice(1, -1).filter((row) => wanted.has(row.id)).map((row) => row.id);
 }
 
+/**
+ * The rows starting from `firstId` (the bar pressed), the rest following in
+ * song order and wrapping round. Unchanged if `firstId` is not in the group.
+ */
+export function startRowsAt(rows: readonly string[], firstId: string): string[] {
+  const index = rows.indexOf(firstId);
+  return index <= 0 ? [...rows] : [...rows.slice(index), ...rows.slice(0, index)];
+}
+
 /** Which row of the group plays in `slot`, or -1 when nothing does. */
 export function rowForSlot(slot: number, rowCount: number, loop: boolean): number {
   if (rowCount <= 0 || slot < 0 || !Number.isInteger(slot)) return -1;

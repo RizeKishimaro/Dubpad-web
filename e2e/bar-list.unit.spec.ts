@@ -5,6 +5,7 @@ import {
   lastGroupSlot,
   orderGroupRows,
   rowForSlot,
+  startRowsAt,
   stopSlot,
 } from "../src/features/audio-engine/barList";
 
@@ -117,4 +118,12 @@ test("the bar playing is read from the clock position", () => {
   expect(at(start + 2.99 * BAR)).toBe("row-12");
   expect(at(start + 3 * BAR)).toBe("row-5");
   expect(at(start + 3000.5 * BAR)).toBe("row-5");
+});
+
+test("the pressed bar plays first, then the rest in song order, wrapping round", () => {
+  const rows = ["row-5", "row-6", "row-7"];
+  expect(startRowsAt(rows, "row-7")).toEqual(["row-7", "row-5", "row-6"]);
+  expect(startRowsAt(rows, "row-6")).toEqual(["row-6", "row-7", "row-5"]);
+  expect(startRowsAt(rows, "row-5")).toEqual(rows);
+  expect(startRowsAt(rows, "row-99")).toEqual(rows);
 });

@@ -139,19 +139,29 @@ function ClipControls({
     event.stopPropagation();
     selectClip(clip.id);
 
+    // Stop on a bar playing on its own.
+    if (transport.playingClipIds.includes(clip.id)) {
+      void audioEngine.toggleClip(clip.id);
+      return;
+    }
+
     // Stop on the bar a group is sounding: it finishes, then the group stops.
     if (isGroupBar && audioEngine.isInPlayingGroup(clip.stem, clip.sectionId)) {
       audioEngine.stopGroup(clip.stem);
       return;
     }
 
-    // Play on a selected bar plays every stem's selection as a group.
+    // Play on a bar of a selection of two or more plays it as a group, with
+    // the other stems' selections that aren't already playing. A bar selected
+    // on its own plays like any single bar.
     const selection = getBarSelectionState();
-    if (selection[clip.stem].includes(clip.sectionId)) {
+    if (selection[clip.stem].length > 1 && selection[clip.stem].includes(clip.sectionId)) {
       const requests = (Object.keys(selection) as StemName[])
-        .filter((stem) => selection[stem].length > 0)
+        .filter((stem) => selection[stem].length > 1)
+        .filter((stem) => stem === clip.stem ||
+          !selection[stem].every((sectionId) => audioEngine.isInPlayingGroup(stem, sectionId)))
         .map((stem) => ({ stem, sectionIds: selection[stem] }));
-      void audioEngine.playGroups(requests, clip.loopEnabled);
+      void audioEngine.playGroups(requests, clip.loopEnabled, { stem: clip.stem, sectionId: clip.sectionId });
       return;
     }
 
