@@ -1,6 +1,6 @@
 
 
-import { useEffect, useRef, useState, type CSSProperties, type MouseEvent } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type MouseEvent, type RefObject } from "react";
 
 import {
   setTimelineMarkerPosition,
@@ -27,6 +27,16 @@ import {
   registerTransportFrameRenderer,
   type TransportState,
 } from "../../../stores/transport.store";
+
+import {
+  barClickAction,
+  isMacPlatform,
+  isSelectableBarRow,
+  readPlatform,
+  replaceStemSelection,
+  toggleBarSelection,
+  useIsBarSelected,
+} from "../../../stores/selection.store";
 
 import type { TrackType } from "./TrackHeader";
 import type { StemName } from "../../stem-separation/chunkEngine";
@@ -338,6 +348,7 @@ function SectionClip({
   channels,
   sectionId,
   transport,
+  selectable,
 }: {
   clip: AudioClip;
   sectionStart: number;
@@ -345,6 +356,8 @@ function SectionClip({
   channels?: Float32Array[];
   sectionId: string;
   transport: TransportState;
+  /** Group play: Cmd/Ctrl+Click can add this bar to its stem's selection. */
+  selectable: boolean;
 }) {
   const channel = channels?.[0];
   const [serverPeaks, setServerPeaks] = useState<number[] | null>(null);
@@ -405,7 +418,18 @@ function SectionClip({
           : ""
         }`}
       data-clip-id={clip.id}
-      onClick={() => selectClip(clip.id)}
+      onClick={(event) => {
+        selectClip(clip.id);
+        // Group play: a plain click makes this whole bar its stem's only
+        // selected bar. Cmd+Click (Mac) or Ctrl+Click (Windows, Linux) adds it
+        // to its stem's selection, or takes it out. Other stems keep theirs.
+        // Clicks on the tile's buttons never reach here.
+        if (!selectable) return;
+
+        const action = barClickAction(event, isMacPlatform(readPlatform()));
+        if (action === "toggle") toggleBarSelection(clip.stem, clip.sectionId);
+        if (action === "select") replaceStemSelection(clip.stem, [clip.sectionId]);
+      }}
       style={{
         // UI copy: 1px in from the grid line on the left, 1px short of the next one.
         left: `calc(${leftPercent}% + 1px)`,
@@ -526,6 +550,16 @@ function BeatMarkers({
 }
 
 /**
+ * Group play: the outline around a selected bar. Each ring follows the
+ * selection on its own, so selecting only redraws the rings that change.
+ */
+function BarSelectionRing({ stem, sectionId }: { stem: StemName; sectionId: string }) {
+  const isSelected = useIsBarSelected(stem, sectionId);
+
+  return isSelected ? <div className="arrangement-bar-selection" aria-hidden="true" /> : null;
+}
+
+/**
  * One arrangement column.
  */
 function TrackColumn({
@@ -543,6 +577,7 @@ function TrackColumn({
   snapTargets,
   processing,
   processingProgress,
+  barCount,
 }: {
   type: TrackType;
   clips: AudioClip[];
@@ -558,6 +593,8 @@ function TrackColumn({
   snapTargets: number[];
   processing: boolean;
   processingProgress: number | null;
+  /** Number of bars in the song, for the first/last-bar rule. */
+  barCount: number;
 }) {
   const stem = type as StemName;
 
@@ -580,17 +617,22 @@ function TrackColumn({
     <div
       className={`arrangement-track arrangement-track--${type}`}
       aria-label={`${TRACK_LABELS[type]} arrangement`}
+      data-stem={type}
     >
       {Array.from(
         { length: rowCount },
         (_, index) => {
           const row = index + 1;
           const rowClips = clipsByRow.get(row) ?? [];
+          const barSectionId = rowClips[0]?.sectionId ?? null;
+          const selectable = barSectionId !== null && isSelectableBarRow(index, barCount);
 
           return (
             <div
               className="arrangement-row"
               key={row}
+              data-section-id={barSectionId ?? undefined}
+              data-selectable={selectable ? "true" : undefined}
             >
               {processing && rowClips.length === 0 && (
                 <div
@@ -608,6 +650,9 @@ function TrackColumn({
                 </div>
               )}
               {projectMarkerSection(sections, clipsByRow, row, beats, downbeats, sampleRate, snapMode, snapTargets)}
+              {barSectionId !== null && (
+                <BarSelectionRing stem={stem} sectionId={barSectionId} />
+              )}
               {rowClips.map((clip) => {
                 const section = sections[clip.sectionId];
 
@@ -629,6 +674,7 @@ function TrackColumn({
                       channels={section.stems[stem]}
                       sectionId={section.id}
                       transport={transport}
+                      selectable={selectable}
                     />
                   </div>
                 );
@@ -672,8 +718,11 @@ function projectMarkerSection(
  */
 export function ArrangementGrid({
   processingProgress,
+  selectionBoxRef,
 }: {
   processingProgress: number | null;
+  /** Group play drag box, positioned by useBarSelectionDrag. */
+  selectionBoxRef?: RefObject<HTMLDivElement | null>;
 }) {
   markArrangementRender();
   const project = useProjectStoreSelector((state) => ({
@@ -774,9 +823,17 @@ export function ArrangementGrid({
             snapTargets={snapTargets}
             processing={project.status === "separating"}
             processingProgress={processingProgress}
+            barCount={orderedSectionIds.length}
           />
         ))}
       </div>
+
+      <div
+        ref={selectionBoxRef}
+        className="arrangement-selection-box"
+        aria-hidden="true"
+        hidden
+      />
     </section>
   );
 }

@@ -1,9 +1,10 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useProjectStoreSelector, setBeatSnapMode, setDownbeatPhaseOffsetSamples } from "../../../stores/project.store";
 import { changeArrangementSegmentSize, type ArrangementSegmentSize } from "../../../lib/backendSeparationClient";
 import { GridBackground } from "./GridBackground";
 import { TrackHeader, type TrackType } from "./TrackHeader";
 import { ArrangementGrid } from "./ArrangementGrid";
+import { useBarSelectionDrag } from "../hooks/useBarSelectionDrag";
 
 import "./SongCanvas.css";
 import "./TrackHeader.css";
@@ -20,6 +21,10 @@ type SongCanvasProps = {
 
 export function SongCanvas({ processingMessage, processingProgress }: SongCanvasProps) {
   const [settingsMessage, setSettingsMessage] = useState("");
+  const tracksRef = useRef<HTMLDivElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const selectionBoxRef = useRef<HTMLDivElement>(null);
+  useBarSelectionDrag({ scrollRef, headerRef: tracksRef, boxRef: selectionBoxRef });
   const project = useProjectStoreSelector((state) => ({
     file: state.file,
     masterTimeline: state.masterTimeline,
@@ -112,10 +117,11 @@ export function SongCanvas({ processingMessage, processingProgress }: SongCanvas
       )}
 
       <div className="song-canvas__content">
-        <div className="song-canvas__tracks">
+        <div ref={tracksRef} className="song-canvas__tracks">
           {trackTypes.map((type) => <TrackHeader key={type} type={type} />)}
         </div>
         <div
+          ref={scrollRef}
           className="arrangement-scroll"
           onScroll={(event) => {
             // UI copy: only show the header's bottom line once the rows have scrolled.
@@ -128,6 +134,7 @@ export function SongCanvas({ processingMessage, processingProgress }: SongCanvas
           <div className="arrangement-scroll__content">
             <ArrangementGrid
               processingProgress={processingProgress}
+              selectionBoxRef={selectionBoxRef}
             />
           </div>
         </div>
