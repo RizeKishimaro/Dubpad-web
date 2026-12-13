@@ -17,12 +17,20 @@ import {
 import { selectSynchronizedPlaybackGroup } from "./playbackGroup";
 import {
   buildBarGrid,
+  lastRepeatBefore,
   loopLength,
   nextBarLine,
   repeatIndexAt,
   repeatStart,
   type BarGrid,
 } from "./barGrid";
+import {
+  BAR_LINE_TOLERANCE_SECONDS,
+  lastGroupSlot,
+  orderGroupRows,
+  rowForSlot,
+  stopSlot,
+} from "./barList";
 
 import {
   getClipState,
@@ -67,6 +75,8 @@ type PadPlan = {
   firstIndex: number;
   /** Last repeat to play: Infinity while looping, fixed once Loop is off. */
   lastIndex: number;
+  /** Master position where a group takes over this stem; Infinity if none. */
+  cutAt: number;
 };
 
 /** One playing pad piece: many one-shot sources, one record, one gain node. */
@@ -83,6 +93,41 @@ type PadPlayback = PadPlan & {
   mix: GainNode;
   diagnosticAnalyser: AnalyserNode | null;
   diagnosticSilence: GainNode | null;
+  generation: number;
+};
+
+/** One bar of a group: a whole row of one stem, played from its downbeat. */
+type GroupRow = {
+  sectionId: string;
+  buffer: AudioBuffer;
+  /** Audio played per slot: one master bar, or less if the row is shorter. */
+  playLength: number;
+};
+
+/**
+ * Where a group sits on the master clock. Slot k starts at
+ * `start + k * length` and plays row `rowForSlot(k)`.
+ */
+type GroupPlan = {
+  stem: StemName;
+  rows: GroupRow[];
+  start: number;
+  /** One master bar, seconds. */
+  length: number;
+  loop: boolean;
+  /** First slot to play; later than 0 after a resume mid-group. */
+  firstSlot: number;
+  /** Last slot to play: Infinity while looping, fixed by Loop off or Stop. */
+  lastSlot: number;
+  /** Master position where something else takes over this stem; Infinity if none. */
+  cutAt: number;
+};
+
+/** One playing group: one-shot sources per slot, one gain node. */
+type GroupPlayback = GroupPlan & {
+  nextSlot: number;
+  queued: Map<AudioBufferSourceNode, number>;
+  mix: GainNode;
   generation: number;
 };
 
@@ -164,6 +209,12 @@ class AudioEngine {
   /** Pad plans kept across a global pause, so resume comes back in phase. */
   private pausedPads = new Map<string, PadPlan>();
   private padTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Playing groups. A stem has two only while one takes over from the other. */
+  private groupPlaybacks = new Set<GroupPlayback>();
+  /** Group plans kept across a global pause, so resume comes back in phase. */
+  private pausedGroups: GroupPlan[] = [];
+  /** Latest group request per stem: a newer one cancels an older one still loading. */
+  private pendingGroupRequests = new Map<StemName, number>();
   private barGridCache: { bars: unknown; grid: BarGrid | null } | null = null;
   private mutedStems = new Set<StemName>();
   private soloedStems = new Set<StemName>();
@@ -873,6 +924,9 @@ class AudioEngine {
     const context = getAudioContext();
     for (const { stem, node } of this.sourceMixNodes.values()) {
       node.gain.setTargetAtTime(this.effectiveStemGain(stem), context.currentTime, 0.003);
+    }
+    for (const group of this.groupPlaybacks) {
+      group.mix.gain.setTargetAtTime(this.effectiveStemGain(group.stem), context.currentTime, 0.003);
     }
   }
 
@@ -1702,7 +1756,7 @@ class AudioEngine {
       ),
     });
 
-    if (this.activeClipIds.size === 0) {
+    if (this.activeClipIds.size === 0 && this.groupPlaybacks.size === 0) {
       this.synchronizedAuditionStem = null;
       this.cancelClock();
       this.mode = null;
@@ -1770,6 +1824,9 @@ class AudioEngine {
           hasLoopingSource = true;
           break;
         }
+      }
+      for (const group of this.groupPlaybacks) {
+        if (group.lastSlot === Infinity) hasLoopingSource = true;
       }
       publishTransportFrame(
         hasLoopingSource ? audiblePosition : Math.min(audiblePosition, this.duration),
@@ -2216,8 +2273,20 @@ class AudioEngine {
         length: pad.length,
         firstIndex: pad.firstIndex,
         lastIndex: pad.lastIndex,
+        cutAt: pad.cutAt,
       });
     }
+    this.pausedGroups = [...this.groupPlaybacks].map((group) => ({
+      stem: group.stem,
+      rows: group.rows,
+      start: group.start,
+      length: group.length,
+      loop: group.loop,
+      firstSlot: group.firstSlot,
+      lastSlot: group.lastSlot,
+      cutAt: group.cutAt,
+    }));
+    this.stopAllGroups();
     this.stopAllSources();
 
     updateTransport({
@@ -2255,6 +2324,9 @@ class AudioEngine {
         this.scheduleSection(sectionId, generation, resumeStartAt)));
     } else {
       const grid = this.getBarGrid();
+      // Groups come back in phase, before the pads, so a bar pressed while
+      // paused can take over its stem from them.
+      for (const plan of this.pausedGroups) this.startGroupPlayback(plan, generation);
       for (const clipId of this.activeClipIds) {
         const clip = getClipState().clips[clipId];
         if (!clip?.active) {
@@ -2264,8 +2336,9 @@ class AudioEngine {
         if (grid) {
           // Paused pads come back in phase; clips pressed while paused start
           // at the first bar line after resume.
-          const plan = this.pausedPads.get(clipId) ??
-            this.padPlanFor(clip, grid, nextBarLine(grid, resumePosition));
+          const pausedPlan = this.pausedPads.get(clipId);
+          const plan = pausedPlan ?? this.padPlanFor(clip, grid, nextBarLine(grid, resumePosition));
+          if (!pausedPlan) this.cutGroups(clip.stem, plan.start);
           void this.resumePad(clip, plan, generation);
           continue;
         }
@@ -2281,9 +2354,10 @@ class AudioEngine {
     }
 
     this.pausedPads.clear();
+    this.pausedGroups = [];
     this.syncTransport();
 
-    if (this.sources.size > 0 || this.mode === "arrangement") {
+    if (this.sources.size > 0 || this.groupPlaybacks.size > 0 || this.mode === "arrangement") {
       this.startClock();
     }
   }
@@ -2302,6 +2376,7 @@ class AudioEngine {
       this.localPlaybackClipIds.clear();
       this.pausedLocalOffsets.clear();
       this.pausedPads.clear();
+      this.pausedGroups = [];
       updateTransport({ currentTime: nextPosition });
       return;
     }
@@ -2310,7 +2385,9 @@ class AudioEngine {
     this.localPlaybackClipIds.clear();
     this.pausedLocalOffsets.clear();
     this.pausedPads.clear();
+    this.pausedGroups = [];
     this.cancelClock();
+    this.stopAllGroups();
     this.stopAllSources();
     if (this.mode === "arrangement") {
       this.activeClipIds = new Set(
@@ -2370,13 +2447,16 @@ class AudioEngine {
     }
     this.generation++;
     this.pendingClipRequests.clear();
+    this.pendingGroupRequests.clear();
     this.cancelClock();
+    this.stopAllGroups();
     this.stopAllSources();
     this.localPlaybackClipIds.clear();
     this.synchronizedAuditionStem = null;
     this.synchronizedAuditionClipIds.clear();
     this.pausedLocalOffsets.clear();
     this.pausedPads.clear();
+    this.pausedGroups = [];
 
     this.activeClipIds.clear();
 
@@ -2440,6 +2520,7 @@ class AudioEngine {
       length,
       firstIndex: 0,
       lastIndex: clip.loopEnabled && !edge ? Infinity : 0,
+      cutAt: Infinity,
     };
   }
 
@@ -2498,6 +2579,8 @@ class AudioEngine {
       start = nextBarLine(grid, this.getPositionAtContextTime(scheduleAt));
     }
 
+    // A bar pressed on a stem playing a group takes over at its bar line.
+    this.cutGroups(clip.stem, start);
     this.activeClipIds.add(clip.id);
     this.pausedLocalOffsets.delete(clip.id);
     if (import.meta.env.DEV) {
@@ -2629,6 +2712,7 @@ class AudioEngine {
     const horizon = context.currentTime + PAD_LOOKAHEAD_SECONDS;
     // The clock does not run before its scheduled start (e.g. just after resume).
     const earliest = Math.max(context.currentTime + 0.01, this.groupClock.scheduledContextTime);
+    const cutEnd = this.positionToContextTime(pad.cutAt);
     while (pad.nextIndex <= pad.lastIndex) {
       const index = pad.nextIndex;
       let when = this.positionToContextTime(repeatStart(pad.start, pad.length, index));
@@ -2641,7 +2725,7 @@ class AudioEngine {
         offset = earliest - when;
         when = earliest;
       }
-      const duration = pad.playLength - offset;
+      const duration = Math.min(pad.playLength - offset, cutEnd - when);
       if (duration <= 1 / pad.buffer.sampleRate) continue;
       const source = context.createBufferSource();
       source.buffer = pad.buffer;
@@ -2670,7 +2754,9 @@ class AudioEngine {
     if (this.globallyPaused) return;
     const edge = this.isEdgeSection(getClipState().clips[pad.clipId]?.sectionId ?? "");
     if (enabled && !edge) {
-      pad.lastIndex = Infinity;
+      pad.lastIndex = pad.cutAt === Infinity
+        ? Infinity
+        : lastRepeatBefore(pad.start, pad.length, pad.cutAt - BAR_LINE_TOLERANCE_SECONDS);
       this.topUpPad(pad);
     } else if (!enabled) {
       // The repeat in progress finishes; every queued repeat after it is cancelled.
@@ -2711,20 +2797,307 @@ class AudioEngine {
     this.sources.delete(clipId);
     this.sourceMixNodes.delete(clipId);
     this.sourceSchedules.delete(clipId);
-    if (this.padPlaybacks.size === 0 && this.padTimer !== null) {
+    this.clearPadTimerIfIdle();
+  }
+
+  private clearPadTimerIfIdle() {
+    if (this.padPlaybacks.size === 0 && this.groupPlaybacks.size === 0 && this.padTimer !== null) {
       clearTimeout(this.padTimer);
       this.padTimer = null;
     }
   }
 
+  /** Tops up pads and groups. */
   private ensurePadTimer() {
     if (this.padTimer !== null) return;
     const tick = () => {
       this.padTimer = null;
       for (const pad of this.padPlaybacks.values()) this.topUpPad(pad);
-      if (this.padPlaybacks.size > 0) this.padTimer = setTimeout(tick, PAD_TOPUP_INTERVAL_MS);
+      for (const group of this.groupPlaybacks) this.topUpGroup(group);
+      if (this.padPlaybacks.size > 0 || this.groupPlaybacks.size > 0) {
+        this.padTimer = setTimeout(tick, PAD_TOPUP_INTERVAL_MS);
+      }
     };
     this.padTimer = setTimeout(tick, PAD_TOPUP_INTERVAL_MS);
+  }
+
+  // ---- Group play: a list of bars per stem, one master bar each, in song order ----
+
+  /**
+   * Play a group on each stem given: its bars (rows) in song order, one master
+   * bar each, all stems starting on the same bar line. Each group takes over
+   * its stem at that line. Returns false if nothing was started.
+   */
+  async playGroups(
+    requests: ReadonlyArray<{ stem: StemName; sectionIds: readonly string[] }>,
+    loop: boolean,
+  ): Promise<boolean> {
+    const project = getProjectState();
+    const byStem = new Map<StemName, string[]>();
+    for (const request of requests) {
+      const rows = orderGroupRows(request.sectionIds, project.sections);
+      if (rows.length > 0) byStem.set(request.stem, rows);
+      else byStem.delete(request.stem);
+    }
+    if (byStem.size === 0 || !this.getBarGrid()) return false;
+    if (this.globallyPaused) {
+      if (import.meta.env.DEV) console.warn("[Audio timing] group play ignored while paused");
+      return false;
+    }
+
+    const generation = this.generation;
+    const requestId = ++this.requestSequence;
+    for (const stem of byStem.keys()) this.pendingGroupRequests.set(stem, requestId);
+    const isCurrent = (stem: StemName) =>
+      generation === this.generation && this.pendingGroupRequests.get(stem) === requestId;
+
+    let context: AudioContext;
+    const loaded = new Map<StemName, GroupRow[]>();
+    try {
+      context = await resumeAudioContext();
+      // Every bar of the group is loaded before anything is scheduled.
+      await Promise.all([...byStem].map(async ([stem, sectionIds]) => {
+        loaded.set(stem, await Promise.all(sectionIds.map((sectionId) => this.loadGroupRow(stem, sectionId))));
+      }));
+    } catch (error) {
+      console.error("[Audio playback] Could not load group audio:", error);
+      for (const stem of byStem.keys()) {
+        if (this.pendingGroupRequests.get(stem) === requestId) this.pendingGroupRequests.delete(stem);
+      }
+      return false;
+    }
+
+    const grid = this.mode === "arrangement" ? null : this.getBarGrid();
+    const ready = [...loaded].filter(([stem]) => isCurrent(stem));
+    for (const [stem] of ready) this.pendingGroupRequests.delete(stem);
+    if (!grid || this.globallyPaused || ready.length === 0) return false;
+
+    const scheduleAt = context.currentTime + PAD_MINIMUM_LEAD_SECONDS;
+    let start: number;
+    if (this.mode === null) {
+      // Nothing playing: start straight away, and start the master clock at
+      // the group's first bar, as a single bar does.
+      start = Math.min(...ready.map(([, rows]) =>
+        project.completedSections[rows[0].sectionId]?.startTime ?? Infinity));
+      if (!Number.isFinite(start)) return false;
+      this.mode = "clip";
+      this.duration = this.getArrangementDuration();
+      this.beginTimeline(start, scheduleAt);
+    } else {
+      if (this.duration === 0) this.duration = this.getArrangementDuration();
+      start = nextBarLine(grid, this.getPositionAtContextTime(scheduleAt));
+    }
+
+    let started = false;
+    for (const [stem, rows] of ready) {
+      this.cutPads(stem, start);
+      this.cutGroups(stem, start);
+      started = this.startGroupPlayback({
+        stem,
+        rows,
+        start,
+        length: grid.barLength,
+        loop,
+        firstSlot: 0,
+        lastSlot: lastGroupSlot(rows.length, loop),
+        cutAt: Infinity,
+      }, this.generation) || started;
+    }
+    this.syncTransport();
+    if (started) this.startClock();
+    return started;
+  }
+
+  /** Stop the group on a stem: the bar playing finishes, nothing after it plays. */
+  stopGroup(stem: StemName) {
+    this.pendingGroupRequests.delete(stem);
+    this.pausedGroups = this.pausedGroups.filter((plan) => plan.stem !== stem);
+    const position = this.getPosition();
+    for (const group of [...this.groupPlaybacks]) {
+      if (group.stem !== stem) continue;
+      group.lastSlot = stopSlot(repeatIndexAt(group.start, group.length, position),
+        group.firstSlot, group.lastSlot);
+      this.trimGroupQueue(group);
+    }
+    this.syncTransport();
+  }
+
+  /** The row and slot of the group playing on a stem now, read from the master clock. */
+  getGroupPosition(stem: StemName): { sectionId: string; slot: number } | null {
+    const position = this.getPosition();
+    const plans: GroupPlan[] = this.globallyPaused ? this.pausedGroups : [...this.groupPlaybacks];
+    for (const plan of plans) {
+      if (plan.stem !== stem || position >= plan.cutAt - BAR_LINE_TOLERANCE_SECONDS) continue;
+      const slot = repeatIndexAt(plan.start, plan.length, position);
+      if (slot < plan.firstSlot || slot > plan.lastSlot) continue;
+      const row = rowForSlot(slot, plan.rows.length, plan.loop);
+      if (row >= 0) return { sectionId: plan.rows[row].sectionId, slot };
+    }
+    return null;
+  }
+
+  /** A whole row of one stem, loaded in full, ready to play from its downbeat. */
+  private async loadGroupRow(stem: StemName, sectionId: string): Promise<GroupRow> {
+    // The row's original clip covers the whole row, even after it was cut.
+    const clip = getClipState().clips[`${stem}:${sectionId}`];
+    const grid = this.getBarGrid();
+    if (!clip || !grid) throw new Error(`No ${stem} audio for bar ${sectionId}.`);
+    const buffer = await this.loadPadBuffer(clip);
+    if (!buffer) throw new Error(`No ${stem} audio for bar ${sectionId}.`);
+    const sourceRate = getProjectState().completedSections[sectionId]?.sampleRate ?? buffer.sampleRate;
+    const mappedEnd = mapSourceSampleRate(clip.sourceEndSample, sourceRate, buffer.sampleRate) ?? buffer.length;
+    const frames = Math.min(buffer.length, mappedEnd);
+    return { sectionId, buffer, playLength: Math.min(grid.barLength, frames / buffer.sampleRate) };
+  }
+
+  /** Create the group's record and queue its first slots. */
+  private startGroupPlayback(plan: GroupPlan, generation: number): boolean {
+    const context = getAudioContext();
+    // Resume mid-group: begin with the slot playing at the clock's position.
+    const firstSlot = Math.max(plan.firstSlot,
+      repeatIndexAt(plan.start, plan.length, this.getPositionAtContextTime(context.currentTime)));
+    if (firstSlot > plan.lastSlot) return false;
+
+    const mix = context.createGain();
+    mix.gain.value = this.effectiveStemGain(plan.stem);
+    mix.connect(context.destination);
+    const group: GroupPlayback = {
+      ...plan,
+      firstSlot,
+      nextSlot: firstSlot,
+      queued: new Map(),
+      mix,
+      generation,
+    };
+    this.groupPlaybacks.add(group);
+    this.topUpGroup(group, true);
+    if (group.queued.size === 0) {
+      this.removeGroup(group);
+      return false;
+    }
+    this.recordPlaybackDebug(`group:${plan.stem}`, "playing", "group-playback-started", {
+      stem: plan.stem, rows: plan.rows.map((row) => row.sectionId), start: plan.start,
+      length: plan.length, firstSlot, lastSlot: plan.lastSlot,
+    });
+    this.ensurePadTimer();
+    return true;
+  }
+
+  /** Queue every slot that starts within the look-ahead. */
+  private topUpGroup(group: GroupPlayback, force = false) {
+    if (group.generation !== this.generation || this.globallyPaused ||
+      !this.groupPlaybacks.has(group) || !this.groupClock) return;
+    const context = getAudioContext();
+    const horizon = context.currentTime + PAD_LOOKAHEAD_SECONDS;
+    const earliest = Math.max(context.currentTime + 0.01, this.groupClock.scheduledContextTime);
+    const cutEnd = this.positionToContextTime(group.cutAt);
+    while (group.nextSlot <= group.lastSlot) {
+      const slot = group.nextSlot;
+      const row = group.rows[rowForSlot(slot, group.rows.length, group.loop)];
+      if (!row) return;
+      let when = this.positionToContextTime(repeatStart(group.start, group.length, slot));
+      if (!Number.isFinite(when)) return;
+      if (when > horizon && !(force && group.queued.size === 0)) break;
+      group.nextSlot++;
+      let offset = 0;
+      if (when < earliest) {
+        // Late (resume mid-bar, or a starved queue): join in phase.
+        offset = earliest - when;
+        when = earliest;
+      }
+      const duration = Math.min(row.playLength - offset, cutEnd - when);
+      if (duration <= 1 / row.buffer.sampleRate) continue;
+      const source = context.createBufferSource();
+      source.buffer = row.buffer;
+      source.playbackRate.value = 1;
+      source.connect(group.mix);
+      source.start(when, offset, duration);
+      group.queued.set(source, slot);
+      source.onended = () => this.handleGroupSlotEnded(group, source);
+    }
+  }
+
+  private handleGroupSlotEnded(group: GroupPlayback, source: AudioBufferSourceNode) {
+    source.disconnect();
+    group.queued.delete(source);
+    if (!this.groupPlaybacks.has(group)) return;
+    if (group.queued.size > 0 || group.nextSlot <= group.lastSlot) return;
+    this.recordPlaybackDebug(`group:${group.stem}`, "ended", "group-last-slot-ended", { lastSlot: group.lastSlot });
+    this.removeGroup(group);
+    this.syncTransport();
+  }
+
+  /** Cancel every queued slot after `lastSlot`; the group ends if none are left. */
+  private trimGroupQueue(group: GroupPlayback) {
+    for (const [source, slot] of group.queued) {
+      if (slot <= group.lastSlot) continue;
+      source.onended = null;
+      try { source.stop(); } catch { /* not started */ }
+      source.disconnect();
+      group.queued.delete(source);
+    }
+    group.nextSlot = Math.min(group.nextSlot, group.lastSlot + 1);
+    if (group.queued.size === 0) this.removeGroup(group);
+  }
+
+  /** Groups on `stem` stop at bar line `at`, where something else takes over. */
+  private cutGroups(stem: StemName, at: number) {
+    const cutEnd = this.positionToContextTime(at);
+    for (const group of [...this.groupPlaybacks]) {
+      if (group.stem !== stem || group.cutAt <= at) continue;
+      group.cutAt = at;
+      group.lastSlot = Math.min(group.lastSlot,
+        lastRepeatBefore(group.start, group.length, at - BAR_LINE_TOLERANCE_SECONDS));
+      this.trimGroupQueue(group);
+      // The bar in progress stops exactly at the takeover line.
+      for (const source of group.queued.keys()) source.stop(cutEnd);
+    }
+    this.pausedGroups = this.pausedGroups.filter((plan) => plan.stem !== stem || plan.start >= at);
+  }
+
+  /** Pads on `stem` finish their bar and stop at bar line `at`, where a group takes over. */
+  private cutPads(stem: StemName, at: number) {
+    const cutEnd = this.positionToContextTime(at);
+    for (const pad of [...this.padPlaybacks.values()]) {
+      if (pad.stem !== stem || pad.cutAt <= at) continue;
+      pad.cutAt = at;
+      pad.lastIndex = Math.min(pad.lastIndex,
+        lastRepeatBefore(pad.start, pad.length, at - BAR_LINE_TOLERANCE_SECONDS));
+      for (const [source, index] of pad.queued) {
+        if (index <= pad.lastIndex) {
+          source.stop(cutEnd);
+          continue;
+        }
+        source.onended = null;
+        try { source.stop(); } catch { /* not started */ }
+        source.disconnect();
+        pad.queued.delete(source);
+      }
+      pad.nextIndex = Math.min(pad.nextIndex, pad.lastIndex + 1);
+      const schedule = this.sourceSchedules.get(pad.clipId);
+      if (schedule) schedule.loop = false;
+      if (pad.queued.size === 0) {
+        this.stopPad(pad.clipId);
+        this.activeClipIds.delete(pad.clipId);
+        this.localPlaybackClipIds.delete(pad.clipId);
+      }
+    }
+  }
+
+  private removeGroup(group: GroupPlayback) {
+    if (!this.groupPlaybacks.delete(group)) return;
+    for (const source of group.queued.keys()) {
+      source.onended = null;
+      try { source.stop(); } catch { /* already ended */ }
+      source.disconnect();
+    }
+    group.queued.clear();
+    group.mix.disconnect();
+    this.clearPadTimerIfIdle();
+  }
+
+  private stopAllGroups() {
+    for (const group of [...this.groupPlaybacks]) this.removeGroup(group);
   }
 
   private getCurrentSourceOffset(clipId: string): number {
