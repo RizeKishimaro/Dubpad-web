@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, type CSSProperties, type MouseEvent, type RefObject } from "react";
 
 import {
+  getProjectState,
   setTimelineMarkerPosition,
   type BeatSnapMode,
   type TimelineMarkerKind,
@@ -30,6 +31,7 @@ import {
 
 import {
   barClickAction,
+  getBarSelectionState,
   isMacPlatform,
   isSelectableBarRow,
   readPlatform,
@@ -124,8 +126,11 @@ function ClipControls({
 }) {
   const canLink = canLinkClip(clip.id);
 
+  // Group play: the bar a group is sounding shows as playing, bar to bar.
+  const isGroupBar = transport.groupBars[clip.stem]?.sectionId === clip.sectionId;
+
   const isInPlaybackSession =
-    transport.playingClipIds.includes(clip.id);
+    transport.playingClipIds.includes(clip.id) || isGroupBar;
 
   const isPlaying =
     transport.isPlaying && isInPlaybackSession;
@@ -133,6 +138,22 @@ function ClipControls({
   const handlePlay = (event: MouseEvent<HTMLButtonElement>) => {
     event.stopPropagation();
     selectClip(clip.id);
+
+    // Stop on the bar a group is sounding: it finishes, then the group stops.
+    if (isGroupBar && audioEngine.isInPlayingGroup(clip.stem, clip.sectionId)) {
+      audioEngine.stopGroup(clip.stem);
+      return;
+    }
+
+    // Play on a selected bar plays every stem's selection as a group.
+    const selection = getBarSelectionState();
+    if (selection[clip.stem].includes(clip.sectionId)) {
+      const requests = (Object.keys(selection) as StemName[])
+        .filter((stem) => selection[stem].length > 0)
+        .map((stem) => ({ stem, sectionIds: selection[stem] }));
+      void audioEngine.playGroups(requests, clip.loopEnabled);
+      return;
+    }
 
     void audioEngine.toggleClip(clip.id);
   };
@@ -158,6 +179,10 @@ function ClipControls({
     const enabled = !clip.loopEnabled;
     setClipLoop(clip.id, enabled);
     audioEngine.setClipLoop(clip.id, enabled);
+    // Loop on a bar of a playing group sets the group's loop.
+    if (audioEngine.isInPlayingGroup(clip.stem, clip.sectionId)) {
+      audioEngine.setGroupLoop(clip.stem, enabled);
+    }
   };
 
   return (
@@ -261,6 +286,21 @@ function ClipPlayhead({ clip, transport }: { clip: AudioClip; transport: Transpo
       const clipDuration = currentClip.endTime - currentClip.startTime;
       if (clipDuration <= 0) {
         playhead.style.opacity = "0";
+        return;
+      }
+
+      // Group play: the playhead sweeps the bar the group is sounding, from
+      // that bar's start on the master clock (a cut piece shows its part).
+      const groupBar = currentTransport.groupBars[currentClip.stem];
+      if (groupBar?.sectionId === currentClip.sectionId && !currentTransport.playingClipIds.includes(currentClip.id)) {
+        const section = getProjectState().completedSections[currentClip.sectionId];
+        const pieceElapsed = position - groupBar.start - (currentClip.startTime - (section?.startTime ?? currentClip.startTime));
+        if (pieceElapsed < 0 || pieceElapsed >= clipDuration) {
+          playhead.style.opacity = "0";
+          return;
+        }
+        playhead.style.opacity = "1";
+        playhead.style.transform = `translate3d(${(pieceElapsed / clipDuration) * clipWidth.current}px, 0, 0)`;
         return;
       }
 

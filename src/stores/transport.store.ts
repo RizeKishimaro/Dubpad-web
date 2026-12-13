@@ -16,6 +16,8 @@ export type TransportState = {
   synchronizedAuditionStem: "drums" | "bass" | "other" | "vocals" | null;
   synchronizedAuditionClipIds: string[];
   clipLocalPlaybackStartPositions: Record<string, number>;
+  /** Group play: the bar each stem's group is sounding, and where that bar started. */
+  groupBars: Partial<Record<"drums" | "bass" | "other" | "vocals", { sectionId: string; start: number }>>;
 };
 
 const initialState: TransportState = {
@@ -30,6 +32,7 @@ const initialState: TransportState = {
   synchronizedAuditionStem: null,
   synchronizedAuditionClipIds: [],
   clipLocalPlaybackStartPositions: {},
+  groupBars: {},
 };
 
 let state = initialState;

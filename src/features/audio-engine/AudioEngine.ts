@@ -43,6 +43,7 @@ import {
   resetTransport,
   publishTransportFrame,
   type PlaybackMode,
+  type TransportState,
 } from "../../stores/transport.store";
 
 type PlaybackDebugState =
@@ -1771,6 +1772,7 @@ class AudioEngine {
         playingClipIds: [],
         synchronizedAuditionStem: null,
         synchronizedAuditionClipIds: [],
+        groupBars: {},
       });
     }
   }
@@ -1831,6 +1833,7 @@ class AudioEngine {
       publishTransportFrame(
         hasLoopingSource ? audiblePosition : Math.min(audiblePosition, this.duration),
       );
+      this.publishGroupBars(audiblePosition);
 
       if (this.mode === "arrangement" && position >= this.duration && this.globalArrangementLoop && this.duration > 0) {
         this.seek(0);
@@ -2922,16 +2925,62 @@ class AudioEngine {
     this.syncTransport();
   }
 
+  /** Whether a group still going on `stem` (not stopped or taken over) includes this bar. */
+  isInPlayingGroup(stem: StemName, sectionId: string): boolean {
+    for (const group of this.groupPlaybacks) {
+      if (group.stem === stem && group.cutAt === Infinity && group.lastSlot >= group.nextSlot &&
+        group.rows.some((row) => row.sectionId === sectionId)) return true;
+    }
+    return false;
+  }
+
+  /**
+   * Loop for the group on a stem. Off: the bar playing finishes and the group
+   * stops, as Stop does. On: a group playing through once keeps looping.
+   */
+  setGroupLoop(stem: StemName, enabled: boolean) {
+    if (!enabled) {
+      this.stopGroup(stem);
+      return;
+    }
+    for (const group of this.groupPlaybacks) {
+      if (group.stem !== stem || group.loop || group.cutAt !== Infinity ||
+        group.lastSlot !== lastGroupSlot(group.rows.length, false)) continue;
+      group.loop = true;
+      group.lastSlot = Infinity;
+      this.topUpGroup(group);
+    }
+    this.syncTransport();
+  }
+
+  /** The bar each stem's group is sounding at `position`, for the screen. */
+  private publishGroupBars(position: number) {
+    const bars: TransportState["groupBars"] = {};
+    for (const stem of new Set([...this.groupPlaybacks].map((group) => group.stem))) {
+      const playing = this.getGroupPosition(stem, position);
+      if (playing) bars[stem] = { sectionId: playing.sectionId, start: playing.start };
+    }
+    const current = getTransportState().groupBars;
+    const keys = new Set([...Object.keys(bars), ...Object.keys(current)]) as Set<StemName>;
+    for (const stem of keys) {
+      if (bars[stem]?.sectionId !== current[stem]?.sectionId || bars[stem]?.start !== current[stem]?.start) {
+        updateTransport({ groupBars: bars });
+        return;
+      }
+    }
+  }
+
   /** The row and slot of the group playing on a stem now, read from the master clock. */
-  getGroupPosition(stem: StemName): { sectionId: string; slot: number } | null {
-    const position = this.getPosition();
+  getGroupPosition(stem: StemName, position = this.getPosition()): { sectionId: string; slot: number; start: number } | null {
     const plans: GroupPlan[] = this.globallyPaused ? this.pausedGroups : [...this.groupPlaybacks];
     for (const plan of plans) {
       if (plan.stem !== stem || position >= plan.cutAt - BAR_LINE_TOLERANCE_SECONDS) continue;
       const slot = repeatIndexAt(plan.start, plan.length, position);
       if (slot < plan.firstSlot || slot > plan.lastSlot) continue;
       const row = rowForSlot(slot, plan.rows.length, plan.loop);
-      if (row >= 0) return { sectionId: plan.rows[row].sectionId, slot };
+      if (row >= 0) {
+        return { sectionId: plan.rows[row].sectionId, slot, start: repeatStart(plan.start, plan.length, slot) };
+      }
     }
     return null;
   }
