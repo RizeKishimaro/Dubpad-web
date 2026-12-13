@@ -145,6 +145,14 @@
   box-sizing: border-box;
 }
 
+/* Assign and Master buttons are switched off for now (card #133).
+   visibility: hidden keeps their space, so the header layout doesn't move,
+   and also stops clicks and Tab focus. Delete this rule to show them again. */
+.track-header__group--assign .track-header__group-buttons,
+.track-header__group--master .track-header__group-buttons {
+  visibility: hidden;
+}
+
 /* =========================================
    BUTTON APPEARANCE
    ========================================= */
