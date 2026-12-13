@@ -1754,6 +1754,7 @@ class AudioEngine {
           .filter(([clipId]) => this.localPlaybackClipIds.has(clipId))
           .map(([clipId, schedule]) => [clipId, schedule.timelinePositionAtStart]),
       ),
+      groupRows: this.groupRowsByStem(),
     });
 
     if (this.activeClipIds.size === 0 && this.groupPlaybacks.size === 0) {
@@ -1771,7 +1772,7 @@ class AudioEngine {
         playingClipIds: [],
         synchronizedAuditionStem: null,
         synchronizedAuditionClipIds: [],
-        groupBars: {},
+        groupRows: {},
       });
     }
   }
@@ -1829,9 +1830,6 @@ class AudioEngine {
       for (const group of this.groupPlaybacks) {
         if (group.lastSlot === Infinity) hasLoopingSource = true;
       }
-      // The sounding group bar is published first, so the frame that crosses
-      // a bar line already draws the playhead in the new bar.
-      this.publishGroupBars(audiblePosition);
       publishTransportFrame(
         hasLoopingSource ? audiblePosition : Math.min(audiblePosition, this.duration),
       );
@@ -2948,21 +2946,15 @@ class AudioEngine {
     this.syncTransport();
   }
 
-  /** The bar each stem's group is sounding at `position`, for the screen. */
-  private publishGroupBars(position: number) {
-    const bars: TransportState["groupBars"] = {};
-    for (const stem of new Set([...this.groupPlaybacks].map((group) => group.stem))) {
-      const playing = this.getGroupPosition(stem, position);
-      if (playing) bars[stem] = { sectionId: playing.sectionId, start: playing.start };
+  /** The bars of each stem's playing group, for the screen. */
+  private groupRowsByStem(): TransportState["groupRows"] {
+    const rows: TransportState["groupRows"] = {};
+    for (const group of this.groupPlaybacks) {
+      // A group being replaced keeps its rows only until the new one is listed.
+      if (rows[group.stem] && group.cutAt !== Infinity) continue;
+      rows[group.stem] = group.rows.map((row) => row.sectionId);
     }
-    const current = getTransportState().groupBars;
-    const keys = new Set([...Object.keys(bars), ...Object.keys(current)]) as Set<StemName>;
-    for (const stem of keys) {
-      if (bars[stem]?.sectionId !== current[stem]?.sectionId || bars[stem]?.start !== current[stem]?.start) {
-        updateTransport({ groupBars: bars });
-        return;
-      }
-    }
+    return rows;
   }
 
   /** The row and slot of the group playing on a stem now, read from the master clock. */

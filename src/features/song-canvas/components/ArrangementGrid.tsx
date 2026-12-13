@@ -126,8 +126,8 @@ function ClipControls({
 }) {
   const canLink = canLinkClip(clip.id);
 
-  // Group play: the bar a group is sounding shows as playing, bar to bar.
-  const isGroupBar = transport.groupBars[clip.stem]?.sectionId === clip.sectionId;
+  // Group play: every bar of a playing group shows as playing (Pause icon).
+  const isGroupBar = transport.groupRows[clip.stem]?.includes(clip.sectionId) ?? false;
 
   const isInPlaybackSession =
     transport.playingClipIds.includes(clip.id) || isGroupBar;
@@ -145,7 +145,7 @@ function ClipControls({
       return;
     }
 
-    // Stop on the bar a group is sounding: it finishes, then the group stops.
+    // Stop on any bar of a playing group: the bar sounding finishes, then the group stops.
     if (isGroupBar && audioEngine.isInPlayingGroup(clip.stem, clip.sectionId)) {
       audioEngine.stopGroup(clip.stem);
       return;
@@ -299,10 +299,15 @@ function ClipPlayhead({ clip, transport }: { clip: AudioClip; transport: Transpo
         return;
       }
 
-      // Group play: the playhead sweeps the bar the group is sounding, from
-      // that bar's start on the master clock (a cut piece shows its part).
-      const groupBar = currentTransport.groupBars[currentClip.stem];
-      if (groupBar?.sectionId === currentClip.sectionId && !currentTransport.playingClipIds.includes(currentClip.id)) {
+      // Group play: the playhead sweeps the bar the group is sounding, read
+      // from the master clock each frame (a cut piece shows its part).
+      if (currentTransport.groupRows[currentClip.stem]?.includes(currentClip.sectionId) &&
+        !currentTransport.playingClipIds.includes(currentClip.id)) {
+        const groupBar = audioEngine.getGroupPosition(currentClip.stem, position);
+        if (groupBar?.sectionId !== currentClip.sectionId) {
+          playhead.style.opacity = "0";
+          return;
+        }
         const section = getProjectState().completedSections[currentClip.sectionId];
         const pieceElapsed = position - groupBar.start - (currentClip.startTime - (section?.startTime ?? currentClip.startTime));
         if (pieceElapsed < 0 || pieceElapsed >= clipDuration) {
