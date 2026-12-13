@@ -1,8 +1,9 @@
 
 
-import { useEffect, useRef, useState, type CSSProperties, type MouseEvent } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type MouseEvent, type RefObject } from "react";
 
 import {
+  getProjectState,
   setTimelineMarkerPosition,
   type BeatSnapMode,
   type TimelineMarkerKind,
@@ -27,6 +28,17 @@ import {
   registerTransportFrameRenderer,
   type TransportState,
 } from "../../../stores/transport.store";
+
+import {
+  barClickAction,
+  getBarSelectionState,
+  isMacPlatform,
+  isSelectableBarRow,
+  readPlatform,
+  replaceStemSelection,
+  toggleBarSelection,
+  useIsBarSelected,
+} from "../../../stores/selection.store";
 
 import type { TrackType } from "./TrackHeader";
 import type { StemName } from "../../stem-separation/chunkEngine";
@@ -114,8 +126,11 @@ function ClipControls({
 }) {
   const canLink = canLinkClip(clip.id);
 
+  // Group play: every bar of a playing group shows as playing (Pause icon).
+  const isGroupBar = transport.groupRows[clip.stem]?.includes(clip.sectionId) ?? false;
+
   const isInPlaybackSession =
-    transport.playingClipIds.includes(clip.id);
+    transport.playingClipIds.includes(clip.id) || isGroupBar;
 
   const isPlaying =
     transport.isPlaying && isInPlaybackSession;
@@ -123,6 +138,32 @@ function ClipControls({
   const handlePlay = (event: MouseEvent<HTMLButtonElement>) => {
     event.stopPropagation();
     selectClip(clip.id);
+
+    // Stop on a bar playing on its own.
+    if (transport.playingClipIds.includes(clip.id)) {
+      void audioEngine.toggleClip(clip.id);
+      return;
+    }
+
+    // Stop on any bar of a playing group: the bar sounding finishes, then the group stops.
+    if (isGroupBar && audioEngine.isInPlayingGroup(clip.stem, clip.sectionId)) {
+      audioEngine.stopGroup(clip.stem);
+      return;
+    }
+
+    // Play on a bar of a selection of two or more plays it as a group, with
+    // the other stems' selections that aren't already playing. A bar selected
+    // on its own plays like any single bar.
+    const selection = getBarSelectionState();
+    if (selection[clip.stem].length > 1 && selection[clip.stem].includes(clip.sectionId)) {
+      const requests = (Object.keys(selection) as StemName[])
+        .filter((stem) => selection[stem].length > 1)
+        .filter((stem) => stem === clip.stem ||
+          !selection[stem].every((sectionId) => audioEngine.isInPlayingGroup(stem, sectionId)))
+        .map((stem) => ({ stem, sectionIds: selection[stem] }));
+      void audioEngine.playGroups(requests, clip.loopEnabled, { stem: clip.stem, sectionId: clip.sectionId });
+      return;
+    }
 
     void audioEngine.toggleClip(clip.id);
   };
@@ -148,6 +189,10 @@ function ClipControls({
     const enabled = !clip.loopEnabled;
     setClipLoop(clip.id, enabled);
     audioEngine.setClipLoop(clip.id, enabled);
+    // Loop on a bar of a playing group sets the group's loop.
+    if (audioEngine.isInPlayingGroup(clip.stem, clip.sectionId)) {
+      audioEngine.setGroupLoop(clip.stem, enabled);
+    }
   };
 
   return (
@@ -254,6 +299,26 @@ function ClipPlayhead({ clip, transport }: { clip: AudioClip; transport: Transpo
         return;
       }
 
+      // Group play: the playhead sweeps the bar the group is sounding, read
+      // from the master clock each frame (a cut piece shows its part).
+      if (currentTransport.groupRows[currentClip.stem]?.includes(currentClip.sectionId) &&
+        !currentTransport.playingClipIds.includes(currentClip.id)) {
+        const groupBar = audioEngine.getGroupPosition(currentClip.stem, position);
+        if (groupBar?.sectionId !== currentClip.sectionId) {
+          playhead.style.opacity = "0";
+          return;
+        }
+        const section = getProjectState().completedSections[currentClip.sectionId];
+        const pieceElapsed = position - groupBar.start - (currentClip.startTime - (section?.startTime ?? currentClip.startTime));
+        if (pieceElapsed < 0 || pieceElapsed >= clipDuration) {
+          playhead.style.opacity = "0";
+          return;
+        }
+        playhead.style.opacity = "1";
+        playhead.style.transform = `translate3d(${(pieceElapsed / clipDuration) * clipWidth.current}px, 0, 0)`;
+        return;
+      }
+
       const isPlayingThisClip = currentTransport.playingClipIds.includes(currentClip.id);
       const isSynchronizedClipAudition =
         currentTransport.mode === "clip" &&
@@ -338,6 +403,7 @@ function SectionClip({
   channels,
   sectionId,
   transport,
+  selectable,
 }: {
   clip: AudioClip;
   sectionStart: number;
@@ -345,6 +411,8 @@ function SectionClip({
   channels?: Float32Array[];
   sectionId: string;
   transport: TransportState;
+  /** Group play: Cmd/Ctrl+Click can add this bar to its stem's selection. */
+  selectable: boolean;
 }) {
   const channel = channels?.[0];
   const [serverPeaks, setServerPeaks] = useState<number[] | null>(null);
@@ -405,7 +473,18 @@ function SectionClip({
           : ""
         }`}
       data-clip-id={clip.id}
-      onClick={() => selectClip(clip.id)}
+      onClick={(event) => {
+        selectClip(clip.id);
+        // Group play: a plain click makes this whole bar its stem's only
+        // selected bar. Cmd+Click (Mac) or Ctrl+Click (Windows, Linux) adds it
+        // to its stem's selection, or takes it out. Other stems keep theirs.
+        // Clicks on the tile's buttons never reach here.
+        if (!selectable) return;
+
+        const action = barClickAction(event, isMacPlatform(readPlatform()));
+        if (action === "toggle") toggleBarSelection(clip.stem, clip.sectionId);
+        if (action === "select") replaceStemSelection(clip.stem, [clip.sectionId]);
+      }}
       style={{
         // UI copy: 1px in from the grid line on the left, 1px short of the next one.
         left: `calc(${leftPercent}% + 1px)`,
@@ -526,6 +605,16 @@ function BeatMarkers({
 }
 
 /**
+ * Group play: the outline around a selected bar. Each ring follows the
+ * selection on its own, so selecting only redraws the rings that change.
+ */
+function BarSelectionRing({ stem, sectionId }: { stem: StemName; sectionId: string }) {
+  const isSelected = useIsBarSelected(stem, sectionId);
+
+  return isSelected ? <div className="arrangement-bar-selection" aria-hidden="true" /> : null;
+}
+
+/**
  * One arrangement column.
  */
 function TrackColumn({
@@ -543,6 +632,7 @@ function TrackColumn({
   snapTargets,
   processing,
   processingProgress,
+  barCount,
 }: {
   type: TrackType;
   clips: AudioClip[];
@@ -558,6 +648,8 @@ function TrackColumn({
   snapTargets: number[];
   processing: boolean;
   processingProgress: number | null;
+  /** Number of bars in the song, for the first/last-bar rule. */
+  barCount: number;
 }) {
   const stem = type as StemName;
 
@@ -580,17 +672,22 @@ function TrackColumn({
     <div
       className={`arrangement-track arrangement-track--${type}`}
       aria-label={`${TRACK_LABELS[type]} arrangement`}
+      data-stem={type}
     >
       {Array.from(
         { length: rowCount },
         (_, index) => {
           const row = index + 1;
           const rowClips = clipsByRow.get(row) ?? [];
+          const barSectionId = rowClips[0]?.sectionId ?? null;
+          const selectable = barSectionId !== null && isSelectableBarRow(index, barCount);
 
           return (
             <div
               className="arrangement-row"
               key={row}
+              data-section-id={barSectionId ?? undefined}
+              data-selectable={selectable ? "true" : undefined}
             >
               {processing && rowClips.length === 0 && (
                 <div
@@ -608,6 +705,9 @@ function TrackColumn({
                 </div>
               )}
               {projectMarkerSection(sections, clipsByRow, row, beats, downbeats, sampleRate, snapMode, snapTargets)}
+              {barSectionId !== null && (
+                <BarSelectionRing stem={stem} sectionId={barSectionId} />
+              )}
               {rowClips.map((clip) => {
                 const section = sections[clip.sectionId];
 
@@ -629,6 +729,7 @@ function TrackColumn({
                       channels={section.stems[stem]}
                       sectionId={section.id}
                       transport={transport}
+                      selectable={selectable}
                     />
                   </div>
                 );
@@ -672,8 +773,11 @@ function projectMarkerSection(
  */
 export function ArrangementGrid({
   processingProgress,
+  selectionBoxRef,
 }: {
   processingProgress: number | null;
+  /** Group play drag box, positioned by useBarSelectionDrag. */
+  selectionBoxRef?: RefObject<HTMLDivElement | null>;
 }) {
   markArrangementRender();
   const project = useProjectStoreSelector((state) => ({
@@ -774,9 +878,17 @@ export function ArrangementGrid({
             snapTargets={snapTargets}
             processing={project.status === "separating"}
             processingProgress={processingProgress}
+            barCount={orderedSectionIds.length}
           />
         ))}
       </div>
+
+      <div
+        ref={selectionBoxRef}
+        className="arrangement-selection-box"
+        aria-hidden="true"
+        hidden
+      />
     </section>
   );
 }

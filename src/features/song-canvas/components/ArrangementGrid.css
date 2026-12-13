@@ -651,3 +651,44 @@
 }
 
 
+
+/* =========================================
+   GROUP PLAY: bar selection
+   Figma "DUB PAD, Group play selection" (1246:83775).
+   ========================================= */
+
+.arrangement-track--drums { --bar-selection-color: #FF3300; }
+.arrangement-track--bass { --bar-selection-color: #2E89FF; }
+.arrangement-track--other { --bar-selection-color: #FF2684; }
+.arrangement-track--vocals { --bar-selection-color: #13D47A; }
+
+/* Selected bar: a 2px ring in the stem colour around the whole bar, even if
+   it has been cut into pieces. The inner 1px covers the bar's own edge; the
+   outer 1px sits over the grid line, like the hover border. The bar keeps
+   its size and position. Let the row draw outside itself, under a hovered row. */
+.arrangement-row:has(> .arrangement-bar-selection) {
+  content-visibility: visible;
+  z-index: 4;
+}
+
+.arrangement-bar-selection {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: -1px;
+  bottom: -1px;
+  z-index: 4;
+  box-sizing: border-box;
+  border: 2px solid var(--bar-selection-color);
+  pointer-events: none;
+}
+
+/* Drag box while selecting: see-through off-white panel, thin grey border. */
+.arrangement-selection-box {
+  position: absolute;
+  z-index: 6;
+  box-sizing: border-box;
+  border: 1px solid rgba(0, 0, 0, 0.5);
+  background: rgba(255, 255, 255, 0.5);
+  pointer-events: none;
+}

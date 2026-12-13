@@ -16,6 +16,11 @@ export type TransportState = {
   synchronizedAuditionStem: "drums" | "bass" | "other" | "vocals" | null;
   synchronizedAuditionClipIds: string[];
   clipLocalPlaybackStartPositions: Record<string, number>;
+  /**
+   * Group play: the bars of each stem's playing group. Changes only when a
+   * group starts or ends; the bar sounding is read from the clock per frame.
+   */
+  groupRows: Partial<Record<"drums" | "bass" | "other" | "vocals", string[]>>;
 };
 
 const initialState: TransportState = {
@@ -30,6 +35,7 @@ const initialState: TransportState = {
   synchronizedAuditionStem: null,
   synchronizedAuditionClipIds: [],
   clipLocalPlaybackStartPositions: {},
+  groupRows: {},
 };
 
 let state = initialState;
