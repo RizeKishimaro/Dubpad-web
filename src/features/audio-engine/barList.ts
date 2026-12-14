@@ -12,9 +12,6 @@
  * All times are master-timeline seconds.
  */
 
-/** A bar line this close to a cut point counts as on it. */
-export const BAR_LINE_TOLERANCE_SECONDS = 0.001;
-
 export type BarListRow = { id: string; startSample: number };
 
 /** A bar or piece the group can play: its clip id, its bar and its place in the song. */

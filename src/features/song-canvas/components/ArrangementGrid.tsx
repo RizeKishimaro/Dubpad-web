@@ -148,7 +148,7 @@ function ClipControls({
 
     // Stop on any bar or piece of a playing group: the one sounding finishes, then the group stops.
     if (isGroupPiece && audioEngine.isInPlayingGroup(clip.stem, clip.id)) {
-      audioEngine.stopGroup(clip.stem);
+      audioEngine.stopGroup(clip.stem, clip.id);
       return;
     }
 
@@ -307,13 +307,13 @@ function ClipPlayhead({ clip, transport }: { clip: AudioClip; transport: Transpo
       // sounding, read from the master clock each frame.
       if (currentTransport.groupClipIds[currentClip.stem]?.includes(currentClip.id) &&
         !currentTransport.playingClipIds.includes(currentClip.id)) {
-        const sounding = audioEngine.getGroupPosition(currentClip.stem, position);
-        if (sounding?.clipId !== currentClip.id) {
+        const progress = audioEngine.getGroupProgress(currentClip.stem, currentClip.id, position);
+        if (progress === null) {
           playhead.style.opacity = "0";
           return;
         }
         playhead.style.opacity = "1";
-        playhead.style.transform = `translate3d(${(sounding.progress) * clipWidth.current}px, 0, 0)`;
+        playhead.style.transform = `translate3d(${progress * clipWidth.current}px, 0, 0)`;
         return;
       }
 

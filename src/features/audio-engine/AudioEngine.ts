@@ -25,7 +25,6 @@ import {
   type BarGrid,
 } from "./barGrid";
 import {
-  BAR_LINE_TOLERANCE_SECONDS,
   firstEvent,
   followingEvent,
   orderGroupPieces,
@@ -138,8 +137,6 @@ type GroupPlan = {
   next: SequenceEvent;
   /** Last play to hear: Infinity until Stop. */
   lastIndex: number;
-  /** Master position where something else takes over this stem; Infinity if none. */
-  cutAt: number;
 };
 
 /** One playing group: one-shot sources per play, one gain node. */
@@ -2313,7 +2310,6 @@ class AudioEngine {
         barLength: group.barLength,
         next: resumeWith,
         lastIndex: group.lastIndex,
-        cutAt: group.cutAt,
       };
     });
     this.stopAllGroups();
@@ -2989,8 +2985,7 @@ class AudioEngine {
 
     let started = false;
     for (const [stem, items, next] of plans) {
-      // A new group replaces the stem's group; single bars keep playing.
-      this.cutGroups(stem, barLine);
+      // Groups and single bars already playing on this stem keep playing.
       started = this.startGroupPlayback({
         stem,
         items,
@@ -2998,7 +2993,6 @@ class AudioEngine {
         barLength: grid.barLength,
         next,
         lastIndex: Infinity,
-        cutAt: Infinity,
       }, this.generation) || started;
     }
     this.syncTransport();
@@ -3006,13 +3000,14 @@ class AudioEngine {
     return started;
   }
 
-  /** Stop the group on a stem: the one sounding finishes, nothing after it plays. */
-  stopGroup(stem: StemName) {
-    this.pendingGroupRequests.delete(stem);
-    this.pausedGroups = this.pausedGroups.filter((plan) => plan.stem !== stem);
+  /** Stop the groups on a stem that include this bar or piece: the one sounding finishes, nothing after it plays. */
+  stopGroup(stem: StemName, clipId: string) {
+    const includes = (plan: GroupPlan) =>
+      plan.stem === stem && plan.items.some((item) => item.clipId === clipId);
+    this.pausedGroups = this.pausedGroups.filter((plan) => !includes(plan));
     const position = this.getPosition();
     for (const group of [...this.groupPlaybacks]) {
-      if (group.stem !== stem) continue;
+      if (!includes(group)) continue;
       const events = [...group.history, group.next];
       group.lastIndex = Math.min(group.lastIndex,
         stopIndex(events, this.sequenceItems(group.items), position));
@@ -3021,10 +3016,10 @@ class AudioEngine {
     this.syncTransport();
   }
 
-  /** Whether a group still going on `stem` (not stopped or taken over) includes this bar or piece. */
+  /** Whether a group still going on `stem` (not stopped) includes this bar or piece. */
   isInPlayingGroup(stem: StemName, clipId: string): boolean {
     for (const group of this.groupPlaybacks) {
-      if (group.stem === stem && group.cutAt === Infinity && group.lastIndex >= group.next.index &&
+      if (group.stem === stem && group.lastIndex >= group.next.index &&
         group.items.some((item) => item.clipId === clipId)) return true;
     }
     return false;
@@ -3037,7 +3032,7 @@ class AudioEngine {
   retimeGroup(stem: StemName) {
     const now = getAudioContext().currentTime + PAD_MINIMUM_LEAD_SECONDS;
     for (const group of this.groupPlaybacks) {
-      if (group.stem !== stem || group.cutAt !== Infinity || group.lastIndex !== Infinity) continue;
+      if (group.stem !== stem || group.lastIndex !== Infinity) continue;
       let firstDropped: SequenceEvent | null = null;
       for (const [source, event] of [...group.queued]) {
         if (this.positionToContextTime(event.start) <= now) continue;
@@ -3058,34 +3053,33 @@ class AudioEngine {
     }
   }
 
-  /** The bars and pieces of each stem's playing group, for the screen. */
+  /** The bars and pieces of each stem's playing groups, for the screen. */
   private groupClipIdsByStem(): TransportState["groupClipIds"] {
     const clipIds: TransportState["groupClipIds"] = {};
     for (const group of this.groupPlaybacks) {
-      // A group being replaced keeps its pieces only until the new one is listed.
-      if (clipIds[group.stem] && group.cutAt !== Infinity) continue;
-      clipIds[group.stem] = group.items.map((item) => item.clipId);
+      const listed = clipIds[group.stem] ?? [];
+      clipIds[group.stem] = [...listed,
+        ...group.items.map((item) => item.clipId).filter((clipId) => !listed.includes(clipId))];
     }
     return clipIds;
   }
 
   /**
-   * The bar or piece the group on a stem is sounding at `position`, and how far
-   * through it is (0 to 1), read from the master clock. Null between plays.
+   * How far through this bar or piece (0 to 1) a group on its stem is at
+   * `position`, read from the master clock. Null while no group is sounding it.
    */
-  getGroupPosition(stem: StemName, position = this.getPosition()): { clipId: string; progress: number } | null {
-    const groups: Array<{ items: GroupItem[]; events: SequenceEvent[]; cutAt: number }> = this.globallyPaused
+  getGroupProgress(stem: StemName, clipId: string, position = this.getPosition()): number | null {
+    const groups: Array<{ items: GroupItem[]; events: SequenceEvent[] }> = this.globallyPaused
       ? this.pausedGroups.filter((plan) => plan.stem === stem)
-        .map((plan) => ({ items: plan.items, events: [plan.next], cutAt: plan.cutAt }))
+        .map((plan) => ({ items: plan.items, events: [plan.next] }))
       : [...this.groupPlaybacks].filter((group) => group.stem === stem)
-        .map((group) => ({ items: group.items, events: group.history, cutAt: group.cutAt }));
+        .map((group) => ({ items: group.items, events: group.history }));
     for (const group of groups) {
-      if (position >= group.cutAt - BAR_LINE_TOLERANCE_SECONDS) continue;
       for (const event of group.events) {
         const item = group.items[event.item];
         const elapsed = position - event.start;
-        if (item && elapsed >= 0 && elapsed < item.playLength) {
-          return { clipId: item.clipId, progress: Math.min(1, elapsed / item.length) };
+        if (item?.clipId === clipId && elapsed >= 0 && elapsed < item.playLength) {
+          return Math.min(1, elapsed / item.length);
         }
       }
     }
@@ -3164,7 +3158,6 @@ class AudioEngine {
     const context = getAudioContext();
     const horizon = context.currentTime + PAD_LOOKAHEAD_SECONDS;
     const earliest = Math.max(context.currentTime + 0.01, this.groupClock.scheduledContextTime);
-    const cutEnd = this.positionToContextTime(group.cutAt);
     const items = this.sequenceItems(group.items);
     // Plays this long ago are no longer needed for the playhead or Stop.
     const keepAfter = this.getPosition() - 10;
@@ -3172,10 +3165,6 @@ class AudioEngine {
     while (group.next.index <= group.lastIndex) {
       const event = group.next;
       const item = group.items[event.item];
-      if (event.start >= group.cutAt - BAR_LINE_TOLERANCE_SECONDS) {
-        group.lastIndex = event.index - 1;
-        break;
-      }
       let when = this.positionToContextTime(event.start);
       if (!Number.isFinite(when)) return;
       if (when > horizon && !(force && group.queued.size === 0)) break;
@@ -3186,7 +3175,7 @@ class AudioEngine {
         offset = earliest - when;
         when = earliest;
       }
-      const duration = Math.min(item.playLength - offset, cutEnd - when);
+      const duration = item.playLength - offset;
       if (duration <= 1 / item.buffer.sampleRate) continue;
       const source = context.createBufferSource();
       source.buffer = item.buffer;
@@ -3221,23 +3210,6 @@ class AudioEngine {
     }
     group.history = group.history.filter((event) => event.index <= group.lastIndex);
     if (group.queued.size === 0 && group.next.index > group.lastIndex) this.removeGroup(group);
-  }
-
-  /** Groups on `stem` stop at bar line `at`, where something else takes over. */
-  private cutGroups(stem: StemName, at: number) {
-    const cutEnd = this.positionToContextTime(at);
-    for (const group of [...this.groupPlaybacks]) {
-      if (group.stem !== stem || group.cutAt <= at) continue;
-      group.cutAt = at;
-      const after = [...group.history, group.next]
-        .filter((event) => event.start >= at - BAR_LINE_TOLERANCE_SECONDS)
-        .map((event) => event.index);
-      if (after.length > 0) group.lastIndex = Math.min(group.lastIndex, Math.min(...after) - 1);
-      this.trimGroupQueue(group);
-      // The bar or piece in progress stops exactly at the takeover line.
-      for (const source of group.queued.keys()) source.stop(cutEnd);
-    }
-    this.pausedGroups = this.pausedGroups.filter((plan) => plan.stem !== stem || plan.next.start >= at);
   }
 
   private removeGroup(group: GroupPlayback) {
