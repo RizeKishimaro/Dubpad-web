@@ -2,6 +2,7 @@ import { expect, test } from "@playwright/test";
 
 import {
   barClickAction,
+  boxSelection,
   clearAllBarSelections,
   dropFromBarSelection,
   getBarSelectionState,
@@ -82,6 +83,17 @@ test("rows with nothing selectable are skipped", () => {
   expect(piecesCoveredByBox(pieces, area(-100, 10 * ROW), ROW, WIDTH))
     .toEqual(["bar-2", "bar-4:left", "bar-4:right", "bar-5"]);
   expect(piecesCoveredByBox(pieces, area(2 * ROW + 5, 2 * ROW + 30), ROW, WIDTH)).toEqual([]);
+});
+
+test("a Cmd/Ctrl drag adds what the box covers to what was selected", () => {
+  // Bar 2 picked first, then a box over the right half of bar 4 and bar 5.
+  expect(boxSelection(["bar-2"], ["bar-4:right", "bar-5"])).toEqual(["bar-2", "bar-4:right", "bar-5"]);
+  // Already selected and covered again: listed once.
+  expect(boxSelection(["bar-2", "bar-5"], ["bar-5"])).toEqual(["bar-2", "bar-5"]);
+  // The box pulled back off everything: what was selected before stays.
+  expect(boxSelection(["bar-2"], [])).toEqual(["bar-2"]);
+  // A plain drag keeps nothing.
+  expect(boxSelection([], ["bar-5"])).toEqual(["bar-5"]);
 });
 
 test("a cut or linked bar or piece leaves the selection; other stems keep theirs", () => {

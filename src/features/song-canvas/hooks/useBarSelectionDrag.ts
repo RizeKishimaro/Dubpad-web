@@ -4,7 +4,9 @@ import type { StemName } from "../../stem-separation/chunkEngine";
 import { getClipState } from "../../../stores/clip.store";
 import { getProjectState } from "../../../stores/project.store";
 import {
+  boxSelection,
   clearAllBarSelections,
+  getBarSelectionState,
   isMacPlatform,
   isSelectModifierPressed,
   piecesCoveredByBox,
@@ -101,6 +103,11 @@ type DragState = {
   stem: StemName | null;
   /** Cmd (Mac) or Ctrl (Windows, Linux) was held at the press. */
   modifier: boolean;
+  /**
+   * A Cmd/Ctrl drag adds to the stem's selection: what was selected there
+   * when the drag reached the column. Empty for a plain drag.
+   */
+  kept: string[];
   dragging: boolean;
   frame: number | null;
 };
@@ -108,6 +115,8 @@ type DragState = {
 /**
  * Group play: select bars by dragging a box from the empty grid.
  *
+ * - A plain drag makes a new selection in its column; a Cmd (Mac) or Ctrl
+ *   (Windows, Linux) drag adds to the selection already there.
  * - The drag box only selects bars in one stem column: the one the press
  *   started in, or for a press beside the columns (a gap, the margins, the
  *   row numbers), the first column the box reaches. It locks onto that
@@ -244,6 +253,7 @@ export function useBarSelectionDrag({
 
         drag.column = columns[reached];
         drag.stem = (drag.column.dataset.stem as StemName | undefined) ?? null;
+        if (drag.stem && drag.modifier) drag.kept = [...getBarSelectionState()[drag.stem]];
       }
 
       if (!drag.stem) return;
@@ -252,7 +262,7 @@ export function useBarSelectionDrag({
       // Once locked, the box only ever selects in this column. If it's pulled
       // back off the column, it covers no bars there.
       if (!boxReachesColumn(column, dragBox)) {
-        replaceStemSelection(drag.stem, []);
+        replaceStemSelection(drag.stem, drag.kept);
         return;
       }
 
@@ -264,7 +274,7 @@ export function useBarSelectionDrag({
 
       replaceStemSelection(
         drag.stem,
-        piecesCoveredByBox(
+        boxSelection(drag.kept, piecesCoveredByBox(
           selectablePieces(drag.stem, rowElements),
           {
             left: dragBox.left - column.left,
@@ -274,7 +284,7 @@ export function useBarSelectionDrag({
           },
           rowHeight,
           column.right - column.left,
-        ),
+        )),
       );
     };
 
@@ -317,6 +327,8 @@ export function useBarSelectionDrag({
 
       const gridRect = grid.getBoundingClientRect();
       const column = findColumn(event.clientX, event.clientY);
+      const stem = (column?.dataset.stem as StemName | undefined) ?? null;
+      const modifier = isSelectModifierPressed(event, isMac);
 
       // Keep the press from selecting text while dragging.
       event.preventDefault();
@@ -331,8 +343,9 @@ export function useBarSelectionDrag({
         lastClientX: event.clientX,
         lastClientY: event.clientY,
         column,
-        stem: (column?.dataset.stem as StemName | undefined) ?? null,
-        modifier: isSelectModifierPressed(event, isMac),
+        stem,
+        modifier,
+        kept: stem && modifier ? [...getBarSelectionState()[stem]] : [],
         dragging: false,
         frame: null,
       };

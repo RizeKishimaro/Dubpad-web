@@ -62,6 +62,14 @@ export function replaceStemSelection(stem: StemName, clipIds: readonly string[])
   setState({ ...state, [stem]: [...clipIds] });
 }
 
+/**
+ * What a drag box selects in its stem: what it covers, plus, for a Cmd/Ctrl
+ * drag, what was already selected when the drag started.
+ */
+export function boxSelection(kept: readonly string[], covered: readonly string[]) {
+  return [...kept, ...covered.filter((clipId) => !kept.includes(clipId))];
+}
+
 /** Cmd/Ctrl+Click: add the bar or piece to its stem's selection, or take it out. */
 export function toggleBarSelection(stem: StemName, clipId: string) {
   const current = state[stem];
