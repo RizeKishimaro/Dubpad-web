@@ -569,6 +569,7 @@ export async function fetchSuccessfulJobAudio(
   // is size-checked and decoded before the four-stem set is registered.
   const stems = {} as Record<StemName, Float32Array[]>;
   for (const stem of descriptors) {
+    const downloadStarted = performance.now();
     const response = await fetcher(apiUrl(stem.url), { signal });
     if (!response.ok) {
       throw new Error(`Could not download complete ${stem.name} stem (${response.status}).`);
@@ -582,11 +583,14 @@ export async function fetchSuccessfulJobAudio(
       (typeof stem.fileSizeBytes === "number" && stem.fileSizeBytes > 0 && bytes.byteLength !== stem.fileSizeBytes)) {
       throw new Error(`${stem.name} download is empty or does not match its declared file size.`);
     }
+    const decodeStarted = performance.now();
     const decodedStem = decodeStemWav(bytes, stem);
     stems[stem.name] = decodedStem;
     console.info("[DubPad timing] Individual backend stem validated", {
       jobId: job.id,
       stem: stem.name,
+      downloadMs: Math.round(decodeStarted - downloadStarted),
+      decodeMs: Math.round(performance.now() - decodeStarted),
       manifestSampleRate: stem.sampleRate,
       manifestChannels: stem.channels,
       manifestFrames: stem.frames,
@@ -812,4 +816,9 @@ export async function recoverBackendJob(jobId: string, signal?: AbortSignal): Pr
   if (job.status !== "SUCCEEDED") throw new Error(job.error_message || `Separation job is ${job.status.toLowerCase()}.`);
   const sections = await loadSuccessfulJob(job, signal);
   return sections.length;
+}
+
+/** Download the four saved stems for a song that was separated before. */
+export async function loadSavedSeparation(job: BackendJob, signal?: AbortSignal): Promise<void> {
+  await loadSuccessfulJob(job, signal);
 }
