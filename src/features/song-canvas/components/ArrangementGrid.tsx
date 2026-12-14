@@ -484,12 +484,23 @@ function SectionClip({
           : ""
         }`}
       data-clip-id={clip.id}
+      onClickCapture={(event) => {
+        // Group play: with Cmd (Mac) or Ctrl (Windows, Linux) held, the
+        // tile's buttons do nothing; the click selects the tile instead.
+        if (!selectable || !(event.target instanceof Element) ||
+          !event.target.closest(".arrangement-clip__controls") ||
+          barClickAction(event, isMacPlatform(readPlatform())) !== "toggle") return;
+
+        event.stopPropagation();
+        selectClip(clip.id);
+        toggleBarSelection(clip.stem, clip.id);
+      }}
       onClick={(event) => {
         selectClip(clip.id);
         // Group play: a plain click makes this bar or piece its stem's only
         // selection. Cmd+Click (Mac) or Ctrl+Click (Windows, Linux) adds it
         // to its stem's selection, or takes it out. Other stems keep theirs.
-        // Clicks on the tile's buttons never reach here.
+        // Plain clicks on the tile's buttons never reach here.
         if (!selectable) return;
 
         const action = barClickAction(event, isMacPlatform(readPlatform()));
