@@ -63,11 +63,16 @@ export function replaceStemSelection(stem: StemName, clipIds: readonly string[])
 }
 
 /**
- * What a drag box selects in its stem: what it covers, plus, for a Cmd/Ctrl
- * drag, what was already selected when the drag started.
+ * What a drag box selects in its stem. A plain drag (nothing kept): what it
+ * covers. A Cmd/Ctrl drag works like Cmd/Ctrl+Click on each bar or piece it
+ * covers: one already selected when the drag started is taken out, one that
+ * wasn't is added.
  */
 export function boxSelection(kept: readonly string[], covered: readonly string[]) {
-  return [...kept, ...covered.filter((clipId) => !kept.includes(clipId))];
+  return [
+    ...kept.filter((clipId) => !covered.includes(clipId)),
+    ...covered.filter((clipId) => !kept.includes(clipId)),
+  ];
 }
 
 /** Cmd/Ctrl+Click: add the bar or piece to its stem's selection, or take it out. */

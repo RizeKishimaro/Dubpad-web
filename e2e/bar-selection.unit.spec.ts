@@ -85,11 +85,13 @@ test("rows with nothing selectable are skipped", () => {
   expect(piecesCoveredByBox(pieces, area(2 * ROW + 5, 2 * ROW + 30), ROW, WIDTH)).toEqual([]);
 });
 
-test("a Cmd/Ctrl drag adds what the box covers to what was selected", () => {
+test("a Cmd/Ctrl drag adds what the box covers, and takes out what was already selected", () => {
   // Bar 2 picked first, then a box over the right half of bar 4 and bar 5.
   expect(boxSelection(["bar-2"], ["bar-4:right", "bar-5"])).toEqual(["bar-2", "bar-4:right", "bar-5"]);
-  // Already selected and covered again: listed once.
-  expect(boxSelection(["bar-2", "bar-5"], ["bar-5"])).toEqual(["bar-2", "bar-5"]);
+  // A box back over bar 5: it comes out; bar 2 stays.
+  expect(boxSelection(["bar-2", "bar-5"], ["bar-5"])).toEqual(["bar-2"]);
+  // A box over a selected and an unselected one: each flips.
+  expect(boxSelection(["bar-2", "bar-5"], ["bar-4:left", "bar-5"])).toEqual(["bar-2", "bar-4:left"]);
   // The box pulled back off everything: what was selected before stays.
   expect(boxSelection(["bar-2"], [])).toEqual(["bar-2"]);
   // A plain drag keeps nothing.

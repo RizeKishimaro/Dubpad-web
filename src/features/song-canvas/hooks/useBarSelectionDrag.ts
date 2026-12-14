@@ -104,7 +104,7 @@ type DragState = {
   /** Cmd (Mac) or Ctrl (Windows, Linux) was held at the press. */
   modifier: boolean;
   /**
-   * A Cmd/Ctrl drag adds to the stem's selection: what was selected there
+   * A Cmd/Ctrl drag changes the stem's selection: what was selected there
    * when the drag reached the column. Empty for a plain drag.
    */
   kept: string[];
@@ -115,8 +115,9 @@ type DragState = {
 /**
  * Group play: select bars by dragging a box from the empty grid.
  *
- * - A plain drag makes a new selection in its column; a Cmd (Mac) or Ctrl
- *   (Windows, Linux) drag adds to the selection already there.
+ * - A plain drag makes a new selection in its column. A Cmd (Mac) or Ctrl
+ *   (Windows, Linux) drag adds the bars it covers that weren't selected and
+ *   takes out those that were, like Cmd/Ctrl+Click on each.
  * - The drag box only selects bars in one stem column: the one the press
  *   started in, or for a press beside the columns (a gap, the margins, the
  *   row numbers), the first column the box reaches. It locks onto that
