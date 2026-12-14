@@ -2,16 +2,17 @@ import { expect, test } from "@playwright/test";
 
 import {
   barClickAction,
-  barsCoveredByBox,
   clearAllBarSelections,
+  dropFromBarSelection,
   getBarSelectionState,
   isMacPlatform,
   isSelectableBarRow,
   isSelectModifierPressed,
+  piecesCoveredByBox,
   replaceStemSelection,
   subscribeBarSelection,
   toggleBarSelection,
-  type SelectionRow,
+  type SelectionPiece,
 } from "../src/stores/selection.store";
 import {
   autoScrollStep,
@@ -20,16 +21,21 @@ import {
 } from "../src/features/song-canvas/hooks/useBarSelectionDrag";
 
 const ROW = 45;
+const WIDTH = 180;
+const ALL = { left: -10, right: WIDTH + 10 };
 
-/** Six bars: the first and last can't be selected, row 3 has no bar in this stem. */
-const rows: SelectionRow[] = [
-  { sectionId: "bar-1", selectable: false },
-  { sectionId: "bar-2", selectable: true },
-  { sectionId: null, selectable: false },
-  { sectionId: "bar-4", selectable: true },
-  { sectionId: "bar-5", selectable: true },
-  { sectionId: "bar-6", selectable: false },
+/**
+ * The selectable bars and pieces of one column (the song's first and last
+ * rows, and rows with no bar, are never passed in): whole bars in rows 1 and
+ * 4, row 3 cut in half.
+ */
+const pieces: SelectionPiece[] = [
+  { clipId: "bar-2", row: 1, left: 0, right: 1 },
+  { clipId: "bar-4:right", row: 3, left: 0.5, right: 1 },
+  { clipId: "bar-4:left", row: 3, left: 0, right: 0.5 },
+  { clipId: "bar-5", row: 4, left: 0, right: 1 },
 ];
+const area = (top: number, bottom: number, left = ALL.left, right = ALL.right) => ({ top, bottom, left, right });
 
 // The store is shared module state, so these tests run one at a time.
 test.describe.configure({ mode: "serial" });
@@ -38,28 +44,52 @@ test.beforeEach(() => {
   clearAllBarSelections();
 });
 
-test("a box selects every bar it covers, top to bottom", () => {
+test("a box selects every bar and piece it covers, top to bottom, left to right", () => {
   // From the middle of bar 2 down into bar 5.
-  expect(barsCoveredByBox(rows, ROW + 20, 4 * ROW + 10, ROW)).toEqual(["bar-2", "bar-4", "bar-5"]);
+  expect(piecesCoveredByBox(pieces, area(ROW + 20, 4 * ROW + 10), ROW, WIDTH))
+    .toEqual(["bar-2", "bar-4:left", "bar-4:right", "bar-5"]);
 });
 
-test("a box drawn upwards selects the same bars", () => {
-  expect(barsCoveredByBox(rows, 4 * ROW + 10, ROW + 20, ROW)).toEqual(["bar-2", "bar-4", "bar-5"]);
+test("a box drawn upwards or leftwards selects the same", () => {
+  expect(piecesCoveredByBox(pieces, area(4 * ROW + 10, ROW + 20, ALL.right, ALL.left), ROW, WIDTH))
+    .toEqual(["bar-2", "bar-4:left", "bar-4:right", "bar-5"]);
 });
 
-test("a bar is selected as soon as the box reaches it", () => {
+test("a box over only the right half of a cut bar selects only that half", () => {
+  expect(piecesCoveredByBox(pieces, area(3 * ROW + 10, 3 * ROW + 30, 120, 170), ROW, WIDTH))
+    .toEqual(["bar-4:right"]);
+  expect(piecesCoveredByBox(pieces, area(3 * ROW + 10, 3 * ROW + 30, 10, 60), ROW, WIDTH))
+    .toEqual(["bar-4:left"]);
+  // A box on the right of the column still covers the right halves of whole bars.
+  expect(piecesCoveredByBox(pieces, area(ROW + 10, 4 * ROW + 30, 120, 170), ROW, WIDTH))
+    .toEqual(["bar-2", "bar-4:right", "bar-5"]);
+});
+
+test("a piece is selected as soon as the box reaches it, and not on its cut line", () => {
+  // The right half starts 1px right of the cut at 90px.
+  expect(piecesCoveredByBox(pieces, area(3 * ROW + 10, 3 * ROW + 30, 60, 91), ROW, WIDTH)).toEqual(["bar-4:left"]);
+  expect(piecesCoveredByBox(pieces, area(3 * ROW + 10, 3 * ROW + 30, 60, 92), ROW, WIDTH))
+    .toEqual(["bar-4:left", "bar-4:right"]);
   // Bar 4 starts 1px below its grid line at 3 * 45.
-  expect(barsCoveredByBox(rows, ROW + 20, 3 * ROW + 1, ROW)).toEqual(["bar-2"]);
-  expect(barsCoveredByBox(rows, ROW + 20, 3 * ROW + 2, ROW)).toEqual(["bar-2", "bar-4"]);
+  expect(piecesCoveredByBox(pieces, area(ROW + 20, 3 * ROW + 1), ROW, WIDTH)).toEqual(["bar-2"]);
 });
 
-test("a box that only touches a grid line covers no bar", () => {
-  expect(barsCoveredByBox(rows, 4 * ROW, 4 * ROW, ROW)).toEqual([]);
+test("a box that only touches a grid line covers nothing", () => {
+  expect(piecesCoveredByBox(pieces, area(4 * ROW, 4 * ROW), ROW, WIDTH)).toEqual([]);
 });
 
-test("the first and last bar are skipped, and so are rows with no bar", () => {
-  expect(barsCoveredByBox(rows, -100, 10 * ROW, ROW)).toEqual(["bar-2", "bar-4", "bar-5"]);
-  expect(barsCoveredByBox(rows, 2 * ROW + 5, 2 * ROW + 30, ROW)).toEqual([]);
+test("rows with nothing selectable are skipped", () => {
+  expect(piecesCoveredByBox(pieces, area(-100, 10 * ROW), ROW, WIDTH))
+    .toEqual(["bar-2", "bar-4:left", "bar-4:right", "bar-5"]);
+  expect(piecesCoveredByBox(pieces, area(2 * ROW + 5, 2 * ROW + 30), ROW, WIDTH)).toEqual([]);
+});
+
+test("a cut or linked bar or piece leaves the selection; other stems keep theirs", () => {
+  replaceStemSelection("drums", ["bar-2", "bar-4:left", "bar-4:right"]);
+  replaceStemSelection("bass", ["bar-4:left"]);
+  dropFromBarSelection("drums", ["bar-4:left", "bar-4:right"]);
+  expect(getBarSelectionState().drums).toEqual(["bar-2"]);
+  expect(getBarSelectionState().bass).toEqual(["bar-4:left"]);
 });
 
 test("only the bars between the first and last can be selected", () => {

@@ -1,14 +1,16 @@
 import { useEffect, type RefObject } from "react";
 
 import type { StemName } from "../../stem-separation/chunkEngine";
+import { getClipState } from "../../../stores/clip.store";
+import { getProjectState } from "../../../stores/project.store";
 import {
-  barsCoveredByBox,
   clearAllBarSelections,
   isMacPlatform,
   isSelectModifierPressed,
+  piecesCoveredByBox,
   readPlatform,
   replaceStemSelection,
-  type SelectionRow,
+  type SelectionPiece,
 } from "../../../stores/selection.store";
 
 /** A press only becomes a drag once the pointer has moved this far. */
@@ -117,6 +119,37 @@ type DragState = {
  * The box element lives inside the arrangement grid and is moved directly,
  * so dragging doesn't re-render the grid on every pointer move.
  */
+/**
+ * The bars and pieces of the selectable rows of a stem column, with where each
+ * sits across its row (a cut piece covers only part of it).
+ */
+function selectablePieces(stem: StemName, rowElements: readonly HTMLElement[]): SelectionPiece[] {
+  const rowBySection = new Map<string, number>();
+  rowElements.forEach((row, index) => {
+    if (row.dataset.selectable === "true" && row.dataset.sectionId) {
+      rowBySection.set(row.dataset.sectionId, index);
+    }
+  });
+
+  const sections = getProjectState().completedSections;
+  const pieces: SelectionPiece[] = [];
+  for (const clip of Object.values(getClipState().clips)) {
+    if (!clip.active || clip.stem !== stem) continue;
+    const row = rowBySection.get(clip.sectionId);
+    const section = sections[clip.sectionId];
+    if (row === undefined || !section) continue;
+    const length = section.endTime - section.startTime;
+    if (length <= 0) continue;
+    pieces.push({
+      clipId: clip.id,
+      row,
+      left: (clip.startTime - section.startTime) / length,
+      right: (clip.endTime - section.startTime) / length,
+    });
+  }
+  return pieces;
+}
+
 export function useBarSelectionDrag({
   scrollRef,
   headerRef,
@@ -227,15 +260,21 @@ export function useBarSelectionDrag({
         (element): element is HTMLElement =>
           element instanceof HTMLElement && element.classList.contains("arrangement-row"),
       );
-      const rows: SelectionRow[] = rowElements.map((row) => ({
-        sectionId: row.dataset.sectionId ?? null,
-        selectable: row.dataset.selectable === "true",
-      }));
       const rowHeight = rowElements[0]?.offsetHeight || ROW_HEIGHT_PX;
 
       replaceStemSelection(
         drag.stem,
-        barsCoveredByBox(rows, dragBox.top - column.top, dragBox.bottom - column.top, rowHeight),
+        piecesCoveredByBox(
+          selectablePieces(drag.stem, rowElements),
+          {
+            left: dragBox.left - column.left,
+            right: dragBox.right - column.left,
+            top: dragBox.top - column.top,
+            bottom: dragBox.bottom - column.top,
+          },
+          rowHeight,
+          column.right - column.left,
+        ),
       );
     };
 
