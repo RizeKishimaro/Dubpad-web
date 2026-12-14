@@ -62,6 +62,16 @@ export function loopLength(grid: BarGrid, ownLength: number, snap = true): numbe
   return (steps / SHARE_STEP_PER_BAR) * grid.barLength;
 }
 
+/**
+ * A piece's place in its bar, from `share` (0 to 1, how far across its bar it
+ * starts), snapped like `loopLength` so halves and quarters land exactly on
+ * L/2 and L/4.
+ */
+export function placeInBar(grid: BarGrid, share: number): number {
+  const steps = Math.min(SHARE_STEP_PER_BAR - 1, Math.max(0, Math.round(share * SHARE_STEP_PER_BAR)));
+  return (steps / SHARE_STEP_PER_BAR) * grid.barLength;
+}
+
 /** Start of repeat `index`, computed from the start, never accumulated. */
 export function repeatStart(start: number, length: number, index: number): number {
   return start + index * length;

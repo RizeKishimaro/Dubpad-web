@@ -3,7 +3,6 @@
 import { useEffect, useRef, useState, type CSSProperties, type MouseEvent, type RefObject } from "react";
 
 import {
-  getProjectState,
   setTimelineMarkerPosition,
   type BeatSnapMode,
   type TimelineMarkerKind,
@@ -13,6 +12,7 @@ import {
 import { audioEngine } from "../../audio-engine/AudioEngine";
 
 import {
+  getClipState,
   useClipStore,
   splitClip,
   linkClips,
@@ -31,13 +31,14 @@ import {
 
 import {
   barClickAction,
+  dropFromBarSelection,
   getBarSelectionState,
   isMacPlatform,
   isSelectableBarRow,
   readPlatform,
   replaceStemSelection,
   toggleBarSelection,
-  useIsBarSelected,
+  useIsClipSelected,
 } from "../../../stores/selection.store";
 
 import type { TrackType } from "./TrackHeader";
@@ -126,11 +127,11 @@ function ClipControls({
 }) {
   const canLink = canLinkClip(clip.id);
 
-  // Group play: every bar of a playing group shows as playing (Pause icon).
-  const isGroupBar = transport.groupRows[clip.stem]?.includes(clip.sectionId) ?? false;
+  // Group play: every bar and piece of a playing group shows as playing (Pause icon).
+  const isGroupPiece = transport.groupClipIds[clip.stem]?.includes(clip.id) ?? false;
 
   const isInPlaybackSession =
-    transport.playingClipIds.includes(clip.id) || isGroupBar;
+    transport.playingClipIds.includes(clip.id) || isGroupPiece;
 
   const isPlaying =
     transport.isPlaying && isInPlaybackSession;
@@ -145,23 +146,23 @@ function ClipControls({
       return;
     }
 
-    // Stop on any bar of a playing group: the bar sounding finishes, then the group stops.
-    if (isGroupBar && audioEngine.isInPlayingGroup(clip.stem, clip.sectionId)) {
-      audioEngine.stopGroup(clip.stem);
+    // Stop on any bar or piece of a playing group: the one sounding finishes, then the group stops.
+    if (isGroupPiece && audioEngine.isInPlayingGroup(clip.stem, clip.id)) {
+      audioEngine.stopGroup(clip.stem, clip.id);
       return;
     }
 
-    // Play on a bar of a selection of two or more plays it as a group, with
-    // the other stems' selections that aren't already playing. A bar selected
-    // on its own plays like any single bar.
+    // Play on a bar or piece of a selection of two or more plays it as a
+    // group, with the other stems' selections that aren't already playing.
+    // One selected on its own plays like any single bar.
     const selection = getBarSelectionState();
-    if (selection[clip.stem].length > 1 && selection[clip.stem].includes(clip.sectionId)) {
+    if (selection[clip.stem].length > 1 && selection[clip.stem].includes(clip.id)) {
       const requests = (Object.keys(selection) as StemName[])
         .filter((stem) => selection[stem].length > 1)
         .filter((stem) => stem === clip.stem ||
-          !selection[stem].every((sectionId) => audioEngine.isInPlayingGroup(stem, sectionId)))
-        .map((stem) => ({ stem, sectionIds: selection[stem] }));
-      void audioEngine.playGroups(requests, clip.loopEnabled, { stem: clip.stem, sectionId: clip.sectionId });
+          !selection[stem].every((clipId) => audioEngine.isInPlayingGroup(stem, clipId)))
+        .map((stem) => ({ stem, clipIds: selection[stem] }));
+      void audioEngine.playGroups(requests, { stem: clip.stem, clipId: clip.id });
       return;
     }
 
@@ -172,6 +173,7 @@ function ClipControls({
     event.stopPropagation();
     selectClip(clip.id);
     splitClip(clip.id);
+    dropFromBarSelection(clip.stem, [clip.id]);
     audioEngine.stopRemovedClips();
   };
 
@@ -179,7 +181,9 @@ function ClipControls({
     event.stopPropagation();
 
     if (canLink) {
+      const pieces = getClipState().clips[clip.parentClipId ?? ""]?.childClipIds ?? [clip.id];
       linkClips(clip.id);
+      dropFromBarSelection(clip.stem, pieces);
       audioEngine.stopRemovedClips();
     }
   };
@@ -189,9 +193,9 @@ function ClipControls({
     const enabled = !clip.loopEnabled;
     setClipLoop(clip.id, enabled);
     audioEngine.setClipLoop(clip.id, enabled);
-    // Loop on a bar of a playing group sets the group's loop.
-    if (audioEngine.isInPlayingGroup(clip.stem, clip.sectionId)) {
-      audioEngine.setGroupLoop(clip.stem, enabled);
+    // In a playing group, Loop or Wait applies from the next time this one comes round.
+    if (audioEngine.isInPlayingGroup(clip.stem, clip.id)) {
+      audioEngine.retimeGroup(clip.stem);
     }
   };
 
@@ -253,18 +257,18 @@ function ClipControls({
         className={`clip-control clip-control--loop ${clip.loopEnabled ? "is-active" : ""}`}
         title={
           clip.loopEnabled
-            ? "Disable loop"
-            : "Enable loop"
+            ? "Loop: plays again straight away. Click to wait for the bar"
+            : "Wait: plays at its place in the bar. Click to loop"
         }
         aria-label={
           clip.loopEnabled
-            ? "Disable clip loop"
-            : "Enable clip loop"
+            ? "Loop, switch to wait for the bar"
+            : "Wait for the bar, switch to loop"
         }
         aria-pressed={clip.loopEnabled}
         onClick={handleLoop}
       >
-        <span className="ui-glyph" style={{ "--icon": "url(/icons/figma/btn-loop.svg)" } as CSSProperties} aria-hidden="true" />
+        <span className="ui-glyph" style={{ "--icon": clip.loopEnabled ? "url(/icons/figma/btn-loop.svg)" : "url(/icons/figma/btn-forward-to-bar.svg)" } as CSSProperties} aria-hidden="true" />
       </button>
       </div>
     </div>
@@ -299,23 +303,30 @@ function ClipPlayhead({ clip, transport }: { clip: AudioClip; transport: Transpo
         return;
       }
 
-      // Group play: the playhead sweeps the bar the group is sounding, read
-      // from the master clock each frame (a cut piece shows its part).
-      if (currentTransport.groupRows[currentClip.stem]?.includes(currentClip.sectionId) &&
+      // Group play: the playhead sweeps the bar or piece the group is
+      // sounding, read from the master clock each frame.
+      if (currentTransport.groupClipIds[currentClip.stem]?.includes(currentClip.id) &&
         !currentTransport.playingClipIds.includes(currentClip.id)) {
-        const groupBar = audioEngine.getGroupPosition(currentClip.stem, position);
-        if (groupBar?.sectionId !== currentClip.sectionId) {
-          playhead.style.opacity = "0";
-          return;
-        }
-        const section = getProjectState().completedSections[currentClip.sectionId];
-        const pieceElapsed = position - groupBar.start - (currentClip.startTime - (section?.startTime ?? currentClip.startTime));
-        if (pieceElapsed < 0 || pieceElapsed >= clipDuration) {
+        const progress = audioEngine.getGroupProgress(currentClip.stem, currentClip.id, position);
+        if (progress === null) {
           playhead.style.opacity = "0";
           return;
         }
         playhead.style.opacity = "1";
-        playhead.style.transform = `translate3d(${(pieceElapsed / clipDuration) * clipWidth.current}px, 0, 0)`;
+        playhead.style.transform = `translate3d(${progress * clipWidth.current}px, 0, 0)`;
+        return;
+      }
+
+      // A bar or piece on Wait plays once a bar, at its place in the bar:
+      // the playhead only shows while it sounds.
+      const waitProgress = currentTransport.playingClipIds.includes(currentClip.id) && !currentClip.loopEnabled
+        ? audioEngine.getPadProgress(currentClip.id, position)
+        : undefined;
+      if (waitProgress !== undefined) {
+        playhead.style.opacity = waitProgress === null ? "0" : "1";
+        if (waitProgress !== null) {
+          playhead.style.transform = `translate3d(${waitProgress * clipWidth.current}px, 0, 0)`;
+        }
         return;
       }
 
@@ -473,17 +484,28 @@ function SectionClip({
           : ""
         }`}
       data-clip-id={clip.id}
+      onClickCapture={(event) => {
+        // Group play: with Cmd (Mac) or Ctrl (Windows, Linux) held, the
+        // tile's buttons do nothing; the click selects the tile instead.
+        if (!selectable || !(event.target instanceof Element) ||
+          !event.target.closest(".arrangement-clip__controls") ||
+          barClickAction(event, isMacPlatform(readPlatform())) !== "toggle") return;
+
+        event.stopPropagation();
+        selectClip(clip.id);
+        toggleBarSelection(clip.stem, clip.id);
+      }}
       onClick={(event) => {
         selectClip(clip.id);
-        // Group play: a plain click makes this whole bar its stem's only
-        // selected bar. Cmd+Click (Mac) or Ctrl+Click (Windows, Linux) adds it
+        // Group play: a plain click makes this bar or piece its stem's only
+        // selection. Cmd+Click (Mac) or Ctrl+Click (Windows, Linux) adds it
         // to its stem's selection, or takes it out. Other stems keep theirs.
-        // Clicks on the tile's buttons never reach here.
+        // Plain clicks on the tile's buttons never reach here.
         if (!selectable) return;
 
         const action = barClickAction(event, isMacPlatform(readPlatform()));
-        if (action === "toggle") toggleBarSelection(clip.stem, clip.sectionId);
-        if (action === "select") replaceStemSelection(clip.stem, [clip.sectionId]);
+        if (action === "toggle") toggleBarSelection(clip.stem, clip.id);
+        if (action === "select") replaceStemSelection(clip.stem, [clip.id]);
       }}
       style={{
         // UI copy: 1px in from the grid line on the left, 1px short of the next one.
@@ -605,13 +627,25 @@ function BeatMarkers({
 }
 
 /**
- * Group play: the outline around a selected bar. Each ring follows the
- * selection on its own, so selecting only redraws the rings that change.
+ * Group play: the outline around a selected bar or piece, over the part of
+ * the row it covers (0 to 100%). Each ring follows the selection on its own,
+ * so selecting only redraws the rings that change.
  */
-function BarSelectionRing({ stem, sectionId }: { stem: StemName; sectionId: string }) {
-  const isSelected = useIsBarSelected(stem, sectionId);
+function BarSelectionRing({ stem, clipId, leftPercent, widthPercent }: {
+  stem: StemName;
+  clipId: string;
+  leftPercent: number;
+  widthPercent: number;
+}) {
+  const isSelected = useIsClipSelected(stem, clipId);
 
-  return isSelected ? <div className="arrangement-bar-selection" aria-hidden="true" /> : null;
+  return isSelected ? (
+    <div
+      className="arrangement-bar-selection"
+      aria-hidden="true"
+      style={{ left: `${leftPercent}%`, width: `calc(${widthPercent}% + 1px)` }}
+    />
+  ) : null;
 }
 
 /**
@@ -705,9 +739,20 @@ function TrackColumn({
                 </div>
               )}
               {projectMarkerSection(sections, clipsByRow, row, beats, downbeats, sampleRate, snapMode, snapTargets)}
-              {barSectionId !== null && (
-                <BarSelectionRing stem={stem} sectionId={barSectionId} />
-              )}
+              {rowClips.map((clip) => {
+                const section = sections[clip.sectionId];
+                const length = section ? section.endTime - section.startTime : 0;
+
+                return section && length > 0 ? (
+                  <BarSelectionRing
+                    key={clip.id}
+                    stem={stem}
+                    clipId={clip.id}
+                    leftPercent={((clip.startTime - section.startTime) / length) * 100}
+                    widthPercent={((clip.endTime - clip.startTime) / length) * 100}
+                  />
+                ) : null;
+              })}
               {rowClips.map((clip) => {
                 const section = sections[clip.sectionId];
 

@@ -1,57 +1,106 @@
 /**
- * Group play: a list of bars played one after another on one stem.
+ * Group play: a list of bars and pieces played one after another on one stem.
  *
- * Slot k of a group starts at `start + k * masterBar` (master-timeline
- * seconds), computed from the start, never added up, and plays one master bar.
- * Use `repeatStart` and `repeatIndexAt` from barGrid for slot times.
+ * Each bar or piece is one item of the group. How an item joins on depends on
+ * its Loop button:
+ * - Loop: it starts as soon as the item before it ends, with no gap.
+ * - Wait (>|): it plays at its own place in the bar, so it waits for the next
+ *   bar where that place is still to come.
+ * Every length is a share of one master bar, so the group stays on the master
+ * beat clock even when it drifts off the bar lines.
+ *
+ * All times are master-timeline seconds.
  */
-
-/** A bar line this close to a cut point counts as on it. */
-export const BAR_LINE_TOLERANCE_SECONDS = 0.001;
 
 export type BarListRow = { id: string; startSample: number };
 
+/** A bar or piece the group can play: its clip id, its bar and its place in the song. */
+export type BarListPiece = { id: string; sectionId: string; startTime: number };
+
 /**
- * The rows of a group in song order: unknown and repeated ids are dropped, and
- * so are the song's first and last rows (shorter than a master bar).
+ * The bars and pieces of a group in song order: unknown and repeated ids are
+ * dropped, and so are pieces of the song's first and last rows (shorter than
+ * a master bar).
  */
-export function orderGroupRows(
-  sectionIds: readonly string[],
+export function orderGroupPieces(
+  clipIds: readonly string[],
+  pieces: readonly BarListPiece[],
   sections: readonly BarListRow[],
 ): string[] {
   const ordered = sections.slice().sort((left, right) => left.startSample - right.startSample);
   if (ordered.length < 3) return [];
-  const wanted = new Set(sectionIds);
-  return ordered.slice(1, -1).filter((row) => wanted.has(row.id)).map((row) => row.id);
+  const playableRows = new Set(ordered.slice(1, -1).map((row) => row.id));
+  const wanted = new Set(clipIds);
+  return pieces
+    .filter((piece) => wanted.has(piece.id) && playableRows.has(piece.sectionId))
+    .sort((left, right) => left.startTime - right.startTime)
+    .map((piece) => piece.id);
 }
 
 /**
- * The rows starting from `firstId` (the bar pressed), the rest following in
- * song order and wrapping round. Unchanged if `firstId` is not in the group.
+ * The ids starting from `firstId` (the one pressed), the rest following in
+ * song order and wrapping round. Unchanged if `firstId` is not in the list.
  */
-export function startRowsAt(rows: readonly string[], firstId: string): string[] {
-  const index = rows.indexOf(firstId);
-  return index <= 0 ? [...rows] : [...rows.slice(index), ...rows.slice(0, index)];
+export function startAt(ids: readonly string[], firstId: string): string[] {
+  const index = ids.indexOf(firstId);
+  return index <= 0 ? [...ids] : [...ids.slice(index), ...ids.slice(0, index)];
 }
 
-/** Which row of the group plays in `slot`, or -1 when nothing does. */
-export function rowForSlot(slot: number, rowCount: number, loop: boolean): number {
-  if (rowCount <= 0 || slot < 0 || !Number.isInteger(slot)) return -1;
-  if (loop) return slot % rowCount;
-  return slot < rowCount ? slot : -1;
+/** One item of a group, as the timing sees it. */
+export type SequenceItem = {
+  /** How long it lasts: its share of a master bar. */
+  length: number;
+  /** Its place in its bar: how far after the bar line it starts. */
+  offset: number;
+  /** Wait (>|) instead of Loop. */
+  wait: boolean;
+};
+
+/** One play of one item: the `index`-th play of the group, of item `item`. */
+export type SequenceEvent = { index: number; item: number; start: number };
+
+/**
+ * When an item starts if the one before it ends at `after`. Loop: straight
+ * away. Wait: at its own place in the first bar where that place is not
+ * before `after`. Bar lines are `barAnchor + k * barLength`.
+ */
+export function itemStart(after: number, item: SequenceItem, barAnchor: number, barLength: number): number {
+  if (!item.wait) return after;
+  const bars = Math.ceil((after - barAnchor - item.offset) / barLength - 1e-9);
+  return barAnchor + item.offset + bars * barLength;
 }
 
-/** Last slot that plays: Infinity while looping, the last row with Loop off. */
-export function lastGroupSlot(rowCount: number, loop: boolean): number {
-  return loop ? Infinity : rowCount - 1;
+/** The group's first play: item 0, joining on at bar line `barLine`. */
+export function firstEvent(items: readonly SequenceItem[], barLine: number, barLength: number): SequenceEvent {
+  return { index: 0, item: 0, start: itemStart(barLine, items[0], barLine, barLength) };
+}
+
+/** The play after `event`: the next item, wrapping round to the first. */
+export function followingEvent(
+  items: readonly SequenceItem[],
+  event: SequenceEvent,
+  barAnchor: number,
+  barLength: number,
+): SequenceEvent {
+  const item = (event.item + 1) % items.length;
+  const after = event.start + items[event.item].length;
+  return { index: event.index + 1, item, start: itemStart(after, items[item], barAnchor, barLength) };
 }
 
 /**
- * Last slot to play after Stop at `playingSlot` (the slot playing now): that
- * slot finishes and nothing after it plays. Before the group has started,
- * nothing plays at all (the result is below `firstSlot`).
+ * Last play to hear after Stop at `position`: the one sounding finishes and
+ * nothing after it plays. Between plays (a Wait gap) or before the first one,
+ * nothing more plays: the result is the last play already over, or -1.
  */
-export function stopSlot(playingSlot: number, firstSlot: number, lastSlot: number): number {
-  if (playingSlot < firstSlot) return firstSlot - 1;
-  return Math.min(lastSlot, playingSlot);
+export function stopIndex(
+  events: readonly SequenceEvent[],
+  items: readonly SequenceItem[],
+  position: number,
+): number {
+  let last = -1;
+  for (const event of events) {
+    if (event.start <= position + 1e-9) last = Math.max(last, event.index);
+    if (event.start <= position && position < event.start + items[event.item].length) return event.index;
+  }
+  return last;
 }

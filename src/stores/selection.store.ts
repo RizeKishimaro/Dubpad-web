@@ -3,11 +3,12 @@ import { useSyncExternalStore } from "react";
 import type { StemName } from "../features/stem-separation/chunkEngine";
 
 /**
- * Group play bar selection.
+ * Group play selection.
  *
- * Each stem holds its own selection: the section ids of the bars picked in
- * that stem's column. A bar is selected whole, so cutting or linking its
- * pieces never changes the selection. Selecting never touches playback.
+ * Each stem holds its own selection: the clip ids of the bars and pieces
+ * picked in that stem's column. A bar that isn't cut is one clip; a cut bar's
+ * pieces are selected one by one. Cutting or linking a selected clip takes it
+ * out of the selection. Selecting never touches playback.
  */
 export type BarSelectionState = Readonly<Record<StemName, readonly string[]>>;
 
@@ -41,11 +42,11 @@ export function subscribeBarSelection(listener: Listener) {
 }
 
 /**
- * Whether one bar is selected. Each selected-bar ring subscribes on its own,
- * so a selection change only redraws the rings that change, not the grid.
+ * Whether one bar or piece is selected. Each ring subscribes on its own, so a
+ * selection change only redraws the rings that change, not the grid.
  */
-export function useIsBarSelected(stem: StemName, sectionId: string) {
-  const isSelected = () => state[stem].includes(sectionId);
+export function useIsClipSelected(stem: StemName, clipId: string) {
+  const isSelected = () => state[stem].includes(clipId);
 
   return useSyncExternalStore(subscribeBarSelection, isSelected, isSelected);
 }
@@ -55,18 +56,39 @@ function sameIds(a: readonly string[], b: readonly string[]) {
 }
 
 /** A new drag makes a new selection for that stem; other stems keep theirs. */
-export function replaceStemSelection(stem: StemName, sectionIds: readonly string[]) {
-  if (sameIds(state[stem], sectionIds)) return;
+export function replaceStemSelection(stem: StemName, clipIds: readonly string[]) {
+  if (sameIds(state[stem], clipIds)) return;
 
-  setState({ ...state, [stem]: [...sectionIds] });
+  setState({ ...state, [stem]: [...clipIds] });
 }
 
-/** Cmd/Ctrl+Click: add the bar to its stem's selection, or take it out. */
-export function toggleBarSelection(stem: StemName, sectionId: string) {
+/**
+ * What a drag box selects in its stem. A plain drag (nothing kept): what it
+ * covers. A Cmd/Ctrl drag works like Cmd/Ctrl+Click on each bar or piece it
+ * covers: one already selected when the drag started is taken out, one that
+ * wasn't is added.
+ */
+export function boxSelection(kept: readonly string[], covered: readonly string[]) {
+  return [
+    ...kept.filter((clipId) => !covered.includes(clipId)),
+    ...covered.filter((clipId) => !kept.includes(clipId)),
+  ];
+}
+
+/** Cmd/Ctrl+Click: add the bar or piece to its stem's selection, or take it out. */
+export function toggleBarSelection(stem: StemName, clipId: string) {
   const current = state[stem];
-  const next = current.includes(sectionId)
-    ? current.filter((id) => id !== sectionId)
-    : [...current, sectionId];
+  const next = current.includes(clipId)
+    ? current.filter((id) => id !== clipId)
+    : [...current, clipId];
+
+  setState({ ...state, [stem]: next });
+}
+
+/** A clip that was cut or linked is gone: take it out of its stem's selection. */
+export function dropFromBarSelection(stem: StemName, clipIds: readonly string[]) {
+  const next = state[stem].filter((id) => !clipIds.includes(id));
+  if (next.length === state[stem].length) return;
 
   setState({ ...state, [stem]: next });
 }
@@ -87,40 +109,48 @@ export function isSelectableBarRow(rowIndex: number, barCount: number) {
   return rowIndex > 0 && rowIndex < barCount - 1;
 }
 
-/** One row of a stem column, as the drag box sees it. */
-export type SelectionRow = {
-  /** The bar's section id, or null when this stem has no bar in the row. */
-  sectionId: string | null;
-  selectable: boolean;
+/** One bar or piece of a stem column, as the drag box sees it. */
+export type SelectionPiece = {
+  clipId: string;
+  /** Row of the column, counted from 0. */
+  row: number;
+  /** Where the piece starts and ends across its row, 0 to 1. */
+  left: number;
+  right: number;
 };
 
+/** The drag box, measured from the column's top-left corner. */
+export type SelectionBox = { left: number; right: number; top: number; bottom: number };
+
 /**
- * The selectable bars a drag box covers, top to bottom.
+ * The bars and pieces a drag box covers, top to bottom, left to right. Only
+ * pass pieces of selectable rows.
  *
- * `boxTop` and `boxBottom` are measured from the top of the column. Each bar
- * sits 1px below its row's grid line and fills the rest of the row, so a box
- * that only touches a grid line covers no bar.
+ * Each tile sits 1px in from its row's top grid line and its own left edge,
+ * so a box that only touches a grid line or a cut covers nothing there.
  */
-export function barsCoveredByBox(
-  rows: readonly SelectionRow[],
-  boxTop: number,
-  boxBottom: number,
+export function piecesCoveredByBox(
+  pieces: readonly SelectionPiece[],
+  box: SelectionBox,
   rowHeight: number,
+  columnWidth: number,
 ): string[] {
-  const top = Math.min(boxTop, boxBottom);
-  const bottom = Math.max(boxTop, boxBottom);
-  const covered: string[] = [];
+  const top = Math.min(box.top, box.bottom);
+  const bottom = Math.max(box.top, box.bottom);
+  const left = Math.min(box.left, box.right);
+  const right = Math.max(box.left, box.right);
 
-  rows.forEach((row, index) => {
-    if (!row.sectionId || !row.selectable) return;
+  return pieces
+    .filter((piece) => {
+      const tileTop = piece.row * rowHeight + 1;
+      const tileBottom = (piece.row + 1) * rowHeight;
+      const tileLeft = piece.left * columnWidth + 1;
+      const tileRight = piece.right * columnWidth;
 
-    const barTop = index * rowHeight + 1;
-    const barBottom = (index + 1) * rowHeight;
-
-    if (top < barBottom && bottom > barTop) covered.push(row.sectionId);
-  });
-
-  return covered;
+      return top < tileBottom && bottom > tileTop && left < tileRight && right > tileLeft;
+    })
+    .sort((a, b) => a.row - b.row || a.left - b.left)
+    .map((piece) => piece.clipId);
 }
 
 /** The platform string the browser reports, read when it's needed. */

@@ -662,10 +662,11 @@
 .arrangement-track--other { --bar-selection-color: #FF2684; }
 .arrangement-track--vocals { --bar-selection-color: #13D47A; }
 
-/* Selected bar: a 2px ring in the stem colour around the whole bar, even if
-   it has been cut into pieces. The inner 1px covers the bar's own edge; the
-   outer 1px sits over the grid line, like the hover border. The bar keeps
-   its size and position. Let the row draw outside itself, under a hovered row. */
+/* Selected bar or piece: a 2px ring in the stem colour around it (left and
+   width are set inline, over the part of the row it covers). The inner 1px
+   covers the tile's own edge; the outer 1px sits over the grid line, like the
+   hover border. The tile keeps its size and position. Let the row draw
+   outside itself, under a hovered row. */
 .arrangement-row:has(> .arrangement-bar-selection) {
   content-visibility: visible;
   z-index: 4;
@@ -674,8 +675,6 @@
 .arrangement-bar-selection {
   position: absolute;
   top: 0;
-  left: 0;
-  right: -1px;
   bottom: -1px;
   z-index: 4;
   box-sizing: border-box;

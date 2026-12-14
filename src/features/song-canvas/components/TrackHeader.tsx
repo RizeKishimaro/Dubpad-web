@@ -3,6 +3,7 @@ import {
   useClipStore,
   splitAllActiveClips,
 } from "../../../stores/clip.store";
+import { clearAllBarSelections } from "../../../stores/selection.store";
 import { audioEngine } from "../../audio-engine/AudioEngine";
 import "./TrackHeader.css";
 
@@ -72,6 +73,8 @@ export function TrackHeader({ type }: TrackHeaderProps) {
   const cutAll = () => {
     if (hasActiveClips) {
       splitAllActiveClips();
+      // Every bar and piece became new pieces: nothing selected is left.
+      clearAllBarSelections();
       audioEngine.stopRemovedClips();
     }
   };
