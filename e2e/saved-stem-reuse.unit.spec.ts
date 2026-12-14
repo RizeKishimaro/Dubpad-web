@@ -70,6 +70,44 @@ test("failed lookup or stem download falls back to normal separation", async () 
   expect(reused).toBe(0);
 });
 
+test("a failed upload for a new song is reported, not swallowed", async () => {
+  const file = new File([Uint8Array.from([1, 2, 3, 4])], "new-song.wav", { type: "audio/wav" });
+  let separated = 0;
+  let warned = 0;
+  await expect(beginSavedStemImport({
+    file,
+    sampleRate: 44_100,
+    fetcher: async () => new Response("not found", { status: 404 }),
+    warn: () => { warned += 1; },
+    onReusedStems: () => { throw new Error("a new song should not reuse stems"); },
+    separate: async () => {
+      separated += 1;
+      throw new Error("upload failed");
+    },
+    loadJob: async () => { throw new Error("stem download should not run"); },
+  })).rejects.toThrow("upload failed");
+  expect(separated).toBe(1);
+  expect(warned).toBe(0);
+});
+
+test("a failed upload after a failed reuse is reported, not swallowed", async () => {
+  const file = new File([Uint8Array.from([1, 2, 3, 4])], "song.wav", { type: "audio/wav" });
+  let separated = 0;
+  await expect(beginSavedStemImport({
+    file,
+    sampleRate: 44_100,
+    fetcher: async () => Response.json(savedSong()),
+    warn: () => undefined,
+    onReusedStems: () => undefined,
+    separate: async () => {
+      separated += 1;
+      throw new Error("upload failed");
+    },
+    loadJob: async () => { throw new Error("stem file missing"); },
+  })).rejects.toThrow("upload failed");
+  expect(separated).toBe(1);
+});
+
 test("a matching saved analysis is used without separating again", async () => {
   const file = new File([Uint8Array.from([1, 2, 3, 4])], "renamed.wav", { type: "audio/wav" });
   let separated = false;

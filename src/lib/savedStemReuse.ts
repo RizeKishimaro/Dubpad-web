@@ -107,30 +107,30 @@ export async function beginSavedStemImport(args: {
   const warn = args.warn ?? ((error: unknown) => {
     console.warn("Saved stem reuse failed; separating again.", error);
   });
+  // Normal separation runs outside the try below, so its own errors (such as a
+  // failed upload) reach the caller instead of being treated as a reuse failure.
+  let separateNormally = false;
   try {
     const sha256 = await hashFileSha256(args.file);
-    if (!sha256) {
-      await args.separate();
-      return;
-    }
-    const saved = await lookupSavedSong(sha256, fetcher, args.signal);
+    const saved = sha256 ? await lookupSavedSong(sha256, fetcher, args.signal) : null;
     if (!saved) {
-      await args.separate();
-      return;
+      separateNormally = true;
+    } else {
+      await args.loadJob(saved.job, args.signal);
+      const savedAnalysis = saved.analysis;
+      const analysis = savedAnalysis
+        && savedAnalysis.engineVersion === ANALYSIS_VERSION
+        && savedAnalysis.sampleRate === args.sampleRate
+        ? savedAnalysis.result
+        : null;
+      await args.onReusedStems(analysis);
     }
-    await args.loadJob(saved.job, args.signal);
-    const savedAnalysis = saved.analysis;
-    const analysis = savedAnalysis
-      && savedAnalysis.engineVersion === ANALYSIS_VERSION
-      && savedAnalysis.sampleRate === args.sampleRate
-      ? savedAnalysis.result
-      : null;
-    await args.onReusedStems(analysis);
   } catch (error) {
     if (reuseWasCancelled(error, args.signal)) throw error;
     warn(error);
-    await args.separate();
+    separateNormally = true;
   }
+  if (separateNormally) await args.separate();
 }
 
 export async function saveBrowserAnalysis(
