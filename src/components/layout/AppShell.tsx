@@ -12,7 +12,8 @@ import { analyzeAudio, type AnalysisResult } from "../../features/audio-analysis
 import { audioEngine } from "../../features/audio-engine/AudioEngine";
 import { getAudioContext } from "../../features/audio-engine/AudioContextManager";
 import { API_BASE_URL } from "../../lib/api";
-import { segmentLoadedStemsAtDownbeats, startBackendSeparationFromFile } from "../../lib/backendSeparationClient";
+import { loadSavedSeparation, segmentLoadedStemsAtDownbeats, startBackendSeparationFromFile, type BackendSeparationCallbacks } from "../../lib/backendSeparationClient";
+import { beginSavedStemImport, saveBrowserAnalysis } from "../../lib/savedStemReuse";
 import { getTransportSnapshot } from "../../stores/transport.store";
 import type { SeparatedSection } from "../../features/stem-separation/separationScheduler";
 import {
@@ -319,7 +320,7 @@ export function AppShell() {
     resetClips();
     setImportedAudio(file);
     setProjectStatus("separating");
-    setProcessingMessage("Uploading audio…");
+    setProcessingMessage("Checking for saved stems…");
     setProcessingProgress(null);
     const controller = new AbortController();
     cancelCurrentJob.current = () => controller.abort();
@@ -345,35 +346,39 @@ export function AppShell() {
       let browserAnalysis: AnalysisResult | null = null;
       let stemsReady = false;
       let finalized = false;
-      const finalizeArrangement = () => {
+      let reuseActive = false;
+      let settling = false;
+      let analysisGeneration = 0;
+      const finalizeArrangement = (persistAnalysis = true) => {
         if (finalized || !browserAnalysis || !stemsReady ||
           activeImport.current !== importId || controller.signal.aborted) return;
+        const analysis = browserAnalysis;
         try {
           const timingProject = getProjectState();
           const fullStemSection = Object.values(timingProject.completedSections).find((section) =>
             section.startSample === 0 && section.endSample === audio.length);
           console.info("[DubPad timing] Finalizing browser analysis against stem timeline", {
             importId,
-            analysisDurationSeconds: browserAnalysis.duration,
+            analysisDurationSeconds: analysis.duration,
             analysisSampleRate: audio.sampleRate,
             analysisFrames: audio.length,
             analysisCalculatedDurationSeconds: audio.length / audio.sampleRate,
-            analysisBeatCount: browserAnalysis.beats.length,
-            analysisDownbeatCount: browserAnalysis.downbeats.length,
-            analysisBpm: browserAnalysis.bpm,
-            analysisMeter: browserAnalysis.meter,
-            firstBeatsSeconds: browserAnalysis.beats.slice(0, 12),
-            lastBeatsSeconds: browserAnalysis.beats.slice(-12),
-            firstDownbeatsSeconds: browserAnalysis.downbeats.slice(0, 12),
-            lastDownbeatsSeconds: browserAnalysis.downbeats.slice(-12),
-            beatIntervalsSeconds: browserAnalysis.beats.slice(1, 13).map((time, index) =>
-              time - browserAnalysis.beats[index]),
-            downbeatIntervalsSeconds: browserAnalysis.downbeats.slice(1, 13).map((time, index) =>
-              time - browserAnalysis.downbeats[index]),
-            analysisDurationDifferenceMs: (browserAnalysis.duration - audio.length / audio.sampleRate) * 1000,
+            analysisBeatCount: analysis.beats.length,
+            analysisDownbeatCount: analysis.downbeats.length,
+            analysisBpm: analysis.bpm,
+            analysisMeter: analysis.meter,
+            firstBeatsSeconds: analysis.beats.slice(0, 12),
+            lastBeatsSeconds: analysis.beats.slice(-12),
+            firstDownbeatsSeconds: analysis.downbeats.slice(0, 12),
+            lastDownbeatsSeconds: analysis.downbeats.slice(-12),
+            beatIntervalsSeconds: analysis.beats.slice(1, 13).map((time, index) =>
+              time - analysis.beats[index]),
+            downbeatIntervalsSeconds: analysis.downbeats.slice(1, 13).map((time, index) =>
+              time - analysis.downbeats[index]),
+            analysisDurationDifferenceMs: (analysis.duration - audio.length / audio.sampleRate) * 1000,
             analysisMarkersAsSourceFrames: {
-              firstBeats: browserAnalysis.beats.slice(0, 12).map((seconds) => Math.round(seconds * audio.sampleRate)),
-              firstDownbeats: browserAnalysis.downbeats.slice(0, 12).map((seconds) => Math.round(seconds * audio.sampleRate)),
+              firstBeats: analysis.beats.slice(0, 12).map((seconds) => Math.round(seconds * audio.sampleRate)),
+              firstDownbeats: analysis.downbeats.slice(0, 12).map((seconds) => Math.round(seconds * audio.sampleRate)),
             },
             registeredFullStemSections: Object.values(timingProject.completedSections).map((section) => ({
               id: section.id,
@@ -389,14 +394,32 @@ export function AppShell() {
               durationSeconds: fullStemSection.endSample / fullStemSection.sampleRate,
             } : null,
           });
-          setClientAnalysisTimeline(browserAnalysis, audio.sampleRate, audio.length);
-          const sections = segmentLoadedStemsAtDownbeats(browserAnalysis, audio.sampleRate, audio.length);
+          setClientAnalysisTimeline(analysis, audio.sampleRate, audio.length);
+          const sections = segmentLoadedStemsAtDownbeats(analysis, audio.sampleRate, audio.length);
           finalized = true;
           cancelCurrentAnalysis.current = null;
           cancelCurrentJob.current = null;
           setProcessingProgress(100);
           setProcessingMessage(`Browser beat analysis complete · ${sections.length} synchronized sections created from shared source-frame boundaries.`);
+          if (persistAnalysis) {
+            const projectId = getProjectState().backendProjectId;
+            if (!projectId) {
+              console.warn("Could not save the beat analysis because the song has no project yet.");
+            } else {
+              void saveBrowserAnalysis(
+                projectId,
+                analysis,
+                audio.sampleRate,
+                audio.numberOfChannels,
+                audio.length,
+              ).catch((error: unknown) => {
+                console.warn("Could not save the beat analysis.", error);
+              });
+            }
+          }
+          reuseActive = false;
         } catch (error) {
+          if (reuseActive) throw error;
           const message = error instanceof Error ? error.message : String(error);
           setProcessingProgress(null);
           setProcessingMessage(message);
@@ -405,29 +428,51 @@ export function AppShell() {
         }
       };
 
-      setProcessingMessage("Analyzing original audio in browser worker…");
-      cancelCurrentAnalysis.current = analyzeAudio(audio, audio.sampleRate, 4, {
-        onStatus: (stage, message) => {
-          if (activeImport.current !== importId || controller.signal.aborted) return;
-          setProcessingMessage(`Browser analysis · ${stage}: ${message}`);
-        },
-        onComplete: (result) => {
-          if (activeImport.current !== importId || controller.signal.aborted) return;
-          browserAnalysis = result;
-          finalizeArrangement();
-        },
-        onError: (message) => {
-          if (activeImport.current !== importId || controller.signal.aborted) return;
-          cancelCurrentAnalysis.current = null;
-          setProcessingProgress(null);
-          setProcessingMessage(`Browser beat analysis failed: ${message}`);
-          setProjectError(message);
-          controller.abort();
-          cancelCurrentJob.current?.();
-        },
-      });
+      const showImportError = (error: unknown) => {
+        if (activeImport.current !== importId || controller.signal.aborted) return;
+        const message = error instanceof Error ? error.message : String(error);
+        setProcessingMessage(message);
+        setProcessingProgress(null);
+        setProjectError(message);
+      };
 
-      return startBackendSeparationFromFile(file, audio, {
+      const startAnalysis = () => {
+        const generation = ++analysisGeneration;
+        setProcessingMessage("Analyzing original audio in browser worker…");
+        cancelCurrentAnalysis.current = analyzeAudio(audio, audio.sampleRate, 4, {
+          onStatus: (stage, message) => {
+            if (generation !== analysisGeneration) return;
+            if (activeImport.current !== importId || controller.signal.aborted) return;
+            setProcessingMessage(`Browser analysis · ${stage}: ${message}`);
+          },
+          onComplete: (result) => {
+            if (generation !== analysisGeneration) return;
+            if (activeImport.current !== importId || controller.signal.aborted) return;
+            browserAnalysis = result;
+            try {
+              finalizeArrangement(true);
+            } catch (error) {
+              if (reuseActive) void separateFresh(error).catch(showImportError);
+            }
+          },
+          onError: (message) => {
+            if (generation !== analysisGeneration) return;
+            if (activeImport.current !== importId || controller.signal.aborted) return;
+            if (reuseActive) {
+              void separateFresh(new Error(message)).catch(showImportError);
+              return;
+            }
+            cancelCurrentAnalysis.current = null;
+            setProcessingProgress(null);
+            setProcessingMessage(`Browser beat analysis failed: ${message}`);
+            setProjectError(message);
+            controller.abort();
+            cancelCurrentJob.current?.();
+          },
+        });
+      };
+
+      const separationCallbacks: BackendSeparationCallbacks = {
         onProgress: (event) => {
           if (activeImport.current !== importId) return;
           const stage = event.stage ?? event.event ?? event.status ?? "Processing";
@@ -460,21 +505,62 @@ export function AppShell() {
           stemsReady = true;
           setProcessingProgress((value) => Math.max(value ?? 0, 85));
           setProcessingMessage("Full-length stems loaded · waiting for browser beat/downbeat analysis.");
-          finalizeArrangement();
+          finalizeArrangement(true);
         },
-      }, controller.signal);
-    })().then((handle) => {
-      if (!handle) return;
-      if (activeImport.current !== importId || controller.signal.aborted) {
-        handle.close();
-        return;
-      }
-      cancelCurrentJob.current = () => {
-        controller.abort();
-        handle.close();
       };
-      setProcessingMessage(`Processing job ${handle.jobId}`);
-    }).catch((error: unknown) => {
+
+      const separateFresh = async (reason?: unknown) => {
+        if (settling) return;
+        settling = true;
+        if (reason !== undefined) console.warn("Saved stem reuse failed; separating again.", reason);
+        reuseActive = false;
+        if (activeImport.current !== importId || controller.signal.aborted) return;
+        cancelCurrentAnalysis.current?.();
+        cancelCurrentAnalysis.current = null;
+        audioEngine.stop();
+        audioEngine.clearPreparedBuffers();
+        resetClips();
+        setImportedAudio(file);
+        setProjectStatus("separating");
+        browserAnalysis = null;
+        stemsReady = false;
+        finalized = false;
+        setProcessingProgress(null);
+        setProcessingMessage("Uploading audio…");
+        startAnalysis();
+        const handle = await startBackendSeparationFromFile(file, audio, separationCallbacks, controller.signal);
+        if (activeImport.current !== importId || controller.signal.aborted) {
+          handle.close();
+          return;
+        }
+        cancelCurrentJob.current = () => {
+          controller.abort();
+          handle.close();
+        };
+        setProcessingMessage(`Processing job ${handle.jobId}`);
+      };
+
+      await beginSavedStemImport({
+        file,
+        sampleRate: audio.sampleRate,
+        signal: controller.signal,
+        loadJob: (job, signal) => loadSavedSeparation(job, signal),
+        onReusedStems: (analysis) => {
+          if (activeImport.current !== importId || controller.signal.aborted) return;
+          reuseActive = true;
+          stemsReady = true;
+          setProcessingProgress(85);
+          if (analysis) {
+            browserAnalysis = analysis;
+            finalizeArrangement(false);
+            return;
+          }
+          setProcessingMessage("Saved stems loaded · analyzing the bars again.");
+          startAnalysis();
+        },
+        separate: () => separateFresh(),
+      });
+    })().catch((error: unknown) => {
       if (activeImport.current !== importId || controller.signal.aborted) return;
       const message = error instanceof Error ? error.message : String(error);
       setProcessingMessage(message);

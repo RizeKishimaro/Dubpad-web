@@ -813,3 +813,8 @@ export async function recoverBackendJob(jobId: string, signal?: AbortSignal): Pr
   const sections = await loadSuccessfulJob(job, signal);
   return sections.length;
 }
+
+/** Download the four saved stems for a song that was separated before. */
+export async function loadSavedSeparation(job: BackendJob, signal?: AbortSignal): Promise<void> {
+  await loadSuccessfulJob(job, signal);
+}

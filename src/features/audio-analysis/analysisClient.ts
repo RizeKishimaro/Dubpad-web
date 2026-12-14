@@ -1,3 +1,6 @@
+/** Bump when browser analysis code or its libraries change. */
+export const ANALYSIS_VERSION = "browser-mix-v1";
+
 export type BarAnalysis = {
   number: number;
   start: number;
