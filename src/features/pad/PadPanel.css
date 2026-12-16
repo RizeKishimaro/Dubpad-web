@@ -119,11 +119,6 @@
   z-index: 1;
 }
 
-.pad-clip .arrangement-clip__controls,
-.pad-ghost .arrangement-clip__controls {
-  opacity: 1;
-}
-
 .pad-ghost,
 .pad-ghost * {
   pointer-events: none !important;
