@@ -9,6 +9,7 @@ import {
 
 import { AudioImportScreen } from "../../features/audio-import/components/AudioImportScreen";
 import { analyzeAudio, type AnalysisResult } from "../../features/audio-analysis/analysisClient";
+import { fitGridOnDrums, loadBeatThis, loadDrumsStem, withBeatOneFrom, withDrumsGrid } from "../../features/audio-analysis/drumsStemGrid";
 import { audioEngine } from "../../features/audio-engine/AudioEngine";
 import { getAudioContext } from "../../features/audio-engine/AudioContextManager";
 import { API_BASE_URL } from "../../lib/api";
@@ -349,10 +350,18 @@ export function AppShell() {
       let reuseActive = false;
       let settling = false;
       let analysisGeneration = 0;
+      // Refit the grid on the drums stem, guided by Beat This!, before cutting bars (Trello nj6pfG1L).
+      let drumsGridState: "idle" | "running" | "done" = "idle";
       const finalizeArrangement = (persistAnalysis = true) => {
         if (finalized || !browserAnalysis || !stemsReady ||
           activeImport.current !== importId || controller.signal.aborted) return;
         const analysis = browserAnalysis;
+        if (drumsGridState !== "done" && analysis.finderBpm && analysis.finderDownbeats?.length) {
+          if (drumsGridState === "running") return;
+          drumsGridState = "running";
+          void refitOnDrums(analysis, analysis.finderBpm, analysis.finderDownbeats, persistAnalysis);
+          return;
+        }
         try {
           const timingProject = getProjectState();
           const fullStemSection = Object.values(timingProject.completedSections).find((section) =>
@@ -425,6 +434,48 @@ export function AppShell() {
           setProcessingMessage(message);
           setProjectError(message);
           controller.abort();
+        }
+      };
+
+      const refitOnDrums = async (analysis: AnalysisResult, finderBpm: number, finderDownbeats: number[], persistAnalysis: boolean) => {
+        let next = analysis;
+        try {
+          const fullSection = Object.values(getProjectState().completedSections).find((section) =>
+            section.startSample === 0 && section.endSample === audio.length);
+          setProcessingMessage("Lining the bars up with the drums stem…");
+          const projectId = getProjectState().backendProjectId;
+          const beatThisJob = projectId
+            ? loadBeatThis(projectId, controller.signal).catch((error: unknown) => {
+              if (!controller.signal.aborted) console.warn("Beat This! failed:", error);
+              return null;
+            })
+            : Promise.resolve(null);
+          const drums = fullSection ? await loadDrumsStem(fullSection, controller.signal) : null;
+          const beatThis = await beatThisJob;
+          if (!beatThis) {
+            console.warn("No Beat This! result; keeping today's grid start and beat 1.");
+          }
+          if (!drums) {
+            console.warn("No drums stem; keeping the full-mix grid.");
+          } else if (activeImport.current === importId && !controller.signal.aborted) {
+            const job = fitGridOnDrums(drums, finderBpm, finderDownbeats, beatThis?.beats);
+            controller.signal.addEventListener("abort", job.cancel, { once: true });
+            let grid = await job.result;
+            if (grid && beatThis) grid = withBeatOneFrom(grid, beatThis.downbeats);
+            if (grid) next = withDrumsGrid(analysis, grid);
+          }
+        } catch (error) {
+          if (controller.signal.aborted) return;
+          console.warn("Drums-stem grid failed; keeping the full-mix grid.", error);
+        }
+        if (activeImport.current !== importId || controller.signal.aborted || browserAnalysis !== analysis) return;
+        // Without the finder fields, a saved copy of this grid is reused as it is, not refitted.
+        browserAnalysis = { ...next, finderBpm: undefined, finderDownbeats: undefined };
+        drumsGridState = "done";
+        try {
+          finalizeArrangement(persistAnalysis);
+        } catch (error) {
+          if (reuseActive) void separateFresh(error).catch(showImportError);
         }
       };
 
@@ -525,6 +576,7 @@ export function AppShell() {
         browserAnalysis = null;
         stemsReady = false;
         finalized = false;
+        drumsGridState = "idle";
         setProcessingProgress(null);
         setProcessingMessage("Uploading audio…");
         startAnalysis();
