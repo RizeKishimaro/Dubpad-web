@@ -28,6 +28,15 @@ export default defineConfig({
     port: 5173,
     strictPort: true,
     headers: isolationHeaders,
+    // The page calls /api/v1 on its own origin. Forward that to the backend
+    // already running on 8787 so a preview port can load a song.
+    proxy: {
+      "/api": {
+        target: "http://127.0.0.1:8787",
+        changeOrigin: true,
+        ws: true,
+      },
+    },
   },
 
   preview: {
