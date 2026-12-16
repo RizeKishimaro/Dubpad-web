@@ -1,5 +1,5 @@
 /** Bump when browser analysis code or its libraries change. */
-export const ANALYSIS_VERSION = "browser-mix-v1";
+export const ANALYSIS_VERSION = "browser-mix-v2";
 
 export type BarAnalysis = {
   number: number;
@@ -19,6 +19,9 @@ export type AnalysisResult = {
   downbeats: number[];
   bars: BarAnalysis[];
   duration: number;
+  /** Today's finder BPM and downbeats on the full mix, before the exact-tempo fit. */
+  finderBpm?: number;
+  finderDownbeats?: number[];
 };
 
 type WorkerResponse =
@@ -86,6 +89,8 @@ export function analyzeAudio(
           downbeats: response.downbeats,
           bars: response.bars,
           duration: response.duration,
+          finderBpm: response.finderBpm,
+          finderDownbeats: response.finderDownbeats,
         };
         callbacks.onComplete(result);
         worker.terminate();
