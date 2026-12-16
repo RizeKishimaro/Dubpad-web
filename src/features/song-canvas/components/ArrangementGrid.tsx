@@ -40,6 +40,7 @@ import {
   toggleBarSelection,
   useIsClipSelected,
 } from "../../../stores/selection.store";
+import { consumePadDragClick } from "../../pad/padStore";
 
 import type { TrackType } from "./TrackHeader";
 import type { StemName } from "../../stem-separation/chunkEngine";
@@ -485,6 +486,10 @@ function SectionClip({
         }`}
       data-clip-id={clip.id}
       onClickCapture={(event) => {
+        if (consumePadDragClick()) {
+          event.stopPropagation();
+          return;
+        }
         // Group play: with Cmd (Mac) or Ctrl (Windows, Linux) held, the
         // tile's buttons do nothing; the click selects the tile instead.
         if (!selectable || !(event.target instanceof Element) ||

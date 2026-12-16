@@ -5,6 +5,8 @@ import { GridBackground } from "./GridBackground";
 import { TrackHeader, type TrackType } from "./TrackHeader";
 import { ArrangementGrid } from "./ArrangementGrid";
 import { useBarSelectionDrag } from "../hooks/useBarSelectionDrag";
+import { PadPanel } from "../../pad/PadPanel";
+import { useBarCarryDrag } from "../../pad/useBarCarryDrag";
 
 import "./SongCanvas.css";
 import "./TrackHeader.css";
@@ -25,6 +27,7 @@ export function SongCanvas({ processingMessage, processingProgress }: SongCanvas
   const scrollRef = useRef<HTMLDivElement>(null);
   const selectionBoxRef = useRef<HTMLDivElement>(null);
   useBarSelectionDrag({ scrollRef, headerRef: tracksRef, boxRef: selectionBoxRef });
+  useBarCarryDrag(scrollRef);
   const project = useProjectStoreSelector((state) => ({
     file: state.file,
     masterTimeline: state.masterTimeline,
@@ -139,6 +142,7 @@ export function SongCanvas({ processingMessage, processingProgress }: SongCanvas
           </div>
         </div>
       </div>
+      <PadPanel />
     </section>
   );
 }
