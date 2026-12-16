@@ -1,6 +1,9 @@
-import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 
 import { audioEngine } from "../audio-engine/AudioEngine";
+import { ClipControls } from "../song-canvas/components/ArrangementGrid";
+import { useClipStore } from "../../stores/clip.store";
+import { useTransportStore } from "../../stores/transport.store";
 import {
   PAD_COLUMN,
   PAD_COLUMNS,
@@ -13,21 +16,33 @@ import { closePad, getPadState, togglePad, usePadState, type PadClip } from "./p
 
 import "./PadPanel.css";
 
+type PadFrame = {
+  top: number;
+  height: number;
+  left: number;
+  width: number;
+  lanes: number;
+  firstRow: number;
+  laneHeight: number;
+};
+
 export function PadPanel() {
   const pad = usePadState();
-  const panelRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const [barDrag, setBarDrag] = useState(false);
-  const firstRow = useFirstCoveredRow(pad.open, panelRef);
+  const frame = usePadFrame(pad.open);
+  useKeepOpenOverFooter(pad.open, barDrag);
 
   return (
     <div
-      ref={panelRef}
       className={`pad-panel${pad.open ? " is-open" : ""}`}
-      onPointerLeave={() => {
-        if (barDrag || getPadState().dragging) return;
-        closePad();
-      }}
+      style={pad.open && frame ? {
+        top: frame.top,
+        left: frame.left,
+        width: frame.width,
+        height: frame.height,
+        bottom: "auto",
+      } : undefined}
     >
       <button type="button" className="pad-panel__tab" onClick={() => togglePad()}>
         <span>Canvas</span>
@@ -36,14 +51,25 @@ export function PadPanel() {
         </svg>
       </button>
 
-      {pad.open && (
-        <div className="pad-panel__frame">
+      {pad.open && frame && (
+        <div
+          className="pad-panel__frame"
+          style={{
+            "--pad-lanes": frame.lanes,
+            "--pad-lane-height": `${frame.laneHeight}px`,
+          } as CSSProperties}
+        >
           <div className="pad-panel__numbers" aria-hidden="true">
-            {Array.from({ length: PAD_LANES }, (_, index) => (
-              <span key={index}>{String(firstRow + index).padStart(2, "0")}</span>
+            {Array.from({ length: frame.lanes }, (_, index) => (
+              <span key={index}>{String(frame.firstRow + index).padStart(2, "0")}</span>
             ))}
           </div>
-          <div ref={scrollRef} className="pad-panel__scroll" data-pad-scroll>
+          <div
+            ref={scrollRef}
+            className="pad-panel__scroll"
+            data-pad-scroll
+            data-pad-lanes={frame.lanes}
+          >
             <div
               className="pad-panel__grid"
               data-pad-grid
@@ -63,59 +89,81 @@ export function PadPanel() {
   );
 }
 
-function useFirstCoveredRow(open: boolean, panelRef: RefObject<HTMLElement | null>) {
-  const [firstRow, setFirstRow] = useState(1);
+/** Sit the pad on the canvas grid lines, from a row boundary down to the footer. */
+function usePadFrame(open: boolean) {
+  const [frame, setFrame] = useState<PadFrame | null>(null);
 
   useLayoutEffect(() => {
     if (!open) return;
 
     const measure = () => {
       const grid = document.querySelector(".arrangement-grid");
-      const panel = panelRef.current;
-      if (!grid || !panel) return;
-      const row = Math.round((panel.getBoundingClientRect().top - grid.getBoundingClientRect().top) / PAD_LANE) + 1;
-      setFirstRow(Math.max(1, row));
+      const scroll = document.querySelector(".arrangement-scroll");
+      const footer = document.querySelector(".dubpad-footer");
+      if (!(grid instanceof HTMLElement) || !(scroll instanceof HTMLElement) || !(footer instanceof HTMLElement)) return;
+
+      const scrollRect = scroll.getBoundingClientRect();
+      const gridRect = grid.getBoundingClientRect();
+      const footerTop = footer.getBoundingClientRect().top;
+      const footerLocal = footerTop - scrollRect.top + scroll.scrollTop;
+      const laneBottomLocal = Math.floor(footerLocal / PAD_LANE) * PAD_LANE;
+      const laneBottom = scrollRect.top + laneBottomLocal - scroll.scrollTop;
+      const headerBottom = scrollRect.top + 90;
+      const lanes = Math.max(1, Math.min(PAD_LANES, Math.floor((laneBottom - headerBottom) / PAD_LANE)));
+      const top = laneBottom - lanes * PAD_LANE;
+
+      setFrame({
+        top,
+        height: Math.max(lanes * PAD_LANE, footerTop - top),
+        left: gridRect.left,
+        width: gridRect.width,
+        lanes,
+        firstRow: Math.max(1, Math.round((top - gridRect.top) / PAD_LANE) + 1),
+        laneHeight: lanes * PAD_LANE,
+      });
     };
 
     measure();
-    const scroller = document.querySelector(".arrangement-scroll");
-    scroller?.addEventListener("scroll", measure);
+    const scroll = document.querySelector(".arrangement-scroll");
+    scroll?.addEventListener("scroll", measure);
     window.addEventListener("resize", measure);
     return () => {
-      scroller?.removeEventListener("scroll", measure);
+      scroll?.removeEventListener("scroll", measure);
       window.removeEventListener("resize", measure);
     };
-  }, [open, panelRef]);
+  }, [open]);
 
-  return firstRow;
+  return frame;
+}
+
+/** The footer is part of the bottom edge. Moving onto it keeps the pad over the canvas. */
+function useKeepOpenOverFooter(open: boolean, barDrag: boolean) {
+  useEffect(() => {
+    if (!open) return;
+
+    const onMove = (event: PointerEvent) => {
+      if (barDrag || getPadState().dragging) return;
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      if (target.closest(".pad-panel, .dubpad-footer")) return;
+      closePad();
+    };
+
+    window.addEventListener("pointermove", onMove);
+    return () => window.removeEventListener("pointermove", onMove);
+  }, [open, barDrag]);
 }
 
 function PadTile({ clip }: { clip: PadClip }) {
-  const peaks = useWaveform(clip.sectionId, clip.stem, clip.startRatio, clip.endRatio);
-  const width = Math.max(8, clip.fraction * PAD_COLUMN - 1);
-
   return (
-    <div
-      className={`arrangement-clip arrangement-clip--${clip.stem} pad-clip`}
+    <BarFace
+      clip={clip}
+      className="pad-clip"
       style={{
         left: PAD_STRIP + clip.column * PAD_COLUMN + 1,
         top: clip.lane * PAD_LANE + 1,
-        width,
-        height: PAD_LANE - 1,
       }}
-    >
-      {peaks.length > 0 && (
-        <svg
-          className="arrangement-clip__waveform"
-          viewBox={`0 0 ${width} 44`}
-          preserveAspectRatio="none"
-          aria-hidden="true"
-        >
-          <path d={pathFromPeaks(peaks, width, 44)} />
-        </svg>
-      )}
-      <span className="pad-clip__play" aria-hidden="true" />
-    </div>
+    />
   );
 }
 
@@ -187,14 +235,42 @@ function PadGhost({ clips, x, y }: { clips: CarriedClip[]; x: number; y: number 
   return (
     <div className="pad-ghost" style={{ left: x + 14, top: y + 14 }}>
       {clips.map((clip) => (
-        <div
-          key={clip.sourceClipId}
-          className={`arrangement-clip arrangement-clip--${clip.stem} pad-ghost__clip`}
-          style={{ width: Math.max(36, clip.fraction * 140) }}
-        >
-          <span className="pad-clip__play" aria-hidden="true" />
-        </div>
+        <BarFace key={clip.sourceClipId} clip={clip} className="pad-ghost__clip" />
       ))}
+    </div>
+  );
+}
+
+function BarFace({
+  clip,
+  className,
+  style,
+}: {
+  clip: CarriedClip;
+  className: string;
+  style?: CSSProperties;
+}) {
+  const source = useClipStore().clips[clip.sourceClipId];
+  const transport = useTransportStore();
+  const peaks = useWaveform(clip.sectionId, clip.stem, clip.startRatio, clip.endRatio);
+  const width = Math.max(44, clip.fraction * PAD_COLUMN - 1);
+
+  return (
+    <div
+      className={`arrangement-clip arrangement-clip--${clip.stem} ${className}`}
+      style={{ width, height: PAD_LANE - 1, ...style }}
+    >
+      {peaks.length > 0 && (
+        <svg
+          className="arrangement-clip__waveform"
+          viewBox={`0 0 ${width} 44`}
+          preserveAspectRatio="none"
+          aria-hidden="true"
+        >
+          <path d={pathFromPeaks(peaks, width, 44)} />
+        </svg>
+      )}
+      {source && <ClipControls clip={source} transport={transport} />}
     </div>
   );
 }

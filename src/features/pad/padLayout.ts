@@ -69,13 +69,13 @@ export function columnAt(x: number) {
   return Math.max(0, Math.min(PAD_COLUMNS - 1, Math.floor((x - PAD_STRIP) / PAD_COLUMN)));
 }
 
-export function laneAt(y: number) {
-  return Math.max(0, Math.min(PAD_LANES - 1, Math.floor(y / PAD_LANE)));
+export function laneAt(y: number, lanes = PAD_LANES) {
+  return Math.max(0, Math.min(lanes - 1, Math.floor(y / PAD_LANE)));
 }
 
 /** The stack stays inside the lanes, with the first clip on top. */
-export function stackLanes(count: number, lane: number) {
-  const used = Math.min(count, PAD_LANES);
-  const start = Math.max(0, Math.min(lane, PAD_LANES - used));
+export function stackLanes(count: number, lane: number, lanes = PAD_LANES) {
+  const used = Math.min(count, lanes);
+  const start = Math.max(0, Math.min(lane, lanes - used));
   return Array.from({ length: used }, (_, index) => start + index);
 }

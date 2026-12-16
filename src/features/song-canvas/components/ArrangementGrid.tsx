@@ -119,7 +119,7 @@ function getWaveformPath(
  * Every clip can play or pause independently.
  * Global pause/resume is handled by the main transport.
  */
-function ClipControls({
+export function ClipControls({
   clip,
   transport,
 }: {

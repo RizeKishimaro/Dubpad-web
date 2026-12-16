@@ -5,6 +5,7 @@ import { getProjectState } from "../../stores/project.store";
 import { getBarSelectionState } from "../../stores/selection.store";
 import {
   cancelPadDrag,
+  consumePadDragClick,
   dropOnPad,
   markPadDragClick,
   setPadDrag,
@@ -64,7 +65,6 @@ export function useBarCarryDrag(scrollRef: RefObject<HTMLElement | null>) {
     const onPointerDown = (event: PointerEvent) => {
       if (press || event.pointerType !== "mouse" || event.button !== 0) return;
       if (!(event.target instanceof Element)) return;
-      if (event.target.closest("button, .clip-control")) return;
 
       const tile = event.target.closest(".arrangement-clip");
       if (!tile || !scroller.contains(tile)) return;
@@ -120,9 +120,10 @@ export function useBarCarryDrag(scrollRef: RefObject<HTMLElement | null>) {
         return;
       }
 
+      const laneCount = Number(scroll.getAttribute("data-pad-lanes")) || undefined;
       const column = columnAt(event.clientX - scrollRect.left + scroll.scrollLeft);
-      const lane = laneAt(event.clientY - scrollRect.top);
-      const lanes = stackLanes(active.clips.length, lane);
+      const lane = laneAt(event.clientY - scrollRect.top, laneCount);
+      const lanes = stackLanes(active.clips.length, lane, laneCount);
       dropOnPad(active.clips.slice(0, lanes.length).map((clip, index) => ({
         ...clip,
         lane: lanes[index],
@@ -137,10 +138,17 @@ export function useBarCarryDrag(scrollRef: RefObject<HTMLElement | null>) {
       if (wasDragging) cancelPadDrag();
     };
 
+    const onClick = (event: MouseEvent) => {
+      if (!consumePadDragClick()) return;
+      event.preventDefault();
+      event.stopPropagation();
+    };
+
     scroller.addEventListener("pointerdown", onPointerDown);
     window.addEventListener("pointermove", onPointerMove);
     window.addEventListener("pointerup", finish);
     window.addEventListener("pointercancel", cancel);
+    window.addEventListener("click", onClick, true);
 
     return () => {
       press = null;
@@ -148,6 +156,7 @@ export function useBarCarryDrag(scrollRef: RefObject<HTMLElement | null>) {
       window.removeEventListener("pointermove", onPointerMove);
       window.removeEventListener("pointerup", finish);
       window.removeEventListener("pointercancel", cancel);
+      window.removeEventListener("click", onClick, true);
     };
   }, [scrollRef]);
 }
