@@ -349,7 +349,7 @@ function PadScrollbar({
 function PadGhost({ clips, x, y }: { clips: CarriedClip[]; x: number; y: number }) {
   const stored = useClipStore().clips;
   return (
-    <div className="pad-ghost" style={{ left: x, top: y + 18 }}>
+    <div className="pad-ghost" style={{ left: x, top: y }}>
       {clips.map((clip) => {
         const leaf = stored[clip.sourceClipId];
         if (!leaf) return null;

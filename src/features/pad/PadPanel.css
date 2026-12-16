@@ -131,7 +131,7 @@
   flex-direction: column;
   gap: 2px;
   pointer-events: none;
-  transform: translateX(-50%);
+  transform: translate(-50%, -50%);
 }
 
 .pad-ghost .arrangement-clip {
