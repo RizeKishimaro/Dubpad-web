@@ -494,7 +494,7 @@ export async function changeArrangementSegmentSize(segmentSize: ArrangementSegme
     return;
   }
   try {
-    const previousActiveClips = Object.values(getClipState().clips).filter((clip) => clip.active);
+    const previousActiveClips = Object.values(getClipState().clips).filter((clip) => clip.active && !clip.padCopy);
     const regrouped = regroupSectionsFromTimeline(
       sections,
       project.masterTimeline.sampleRate,

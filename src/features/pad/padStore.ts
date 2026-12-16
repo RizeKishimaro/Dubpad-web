@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
 
+import { addPadCopies, clonePadClip, getClipState, removePadCopies, type AudioClip } from "../../stores/clip.store";
 import type { CarriedClip } from "./padLayout";
 
 export type PadClip = CarriedClip & {
@@ -67,11 +68,23 @@ export function setPadDrag(dragging: boolean, ghost: PadState["ghost"]) {
   update({ dragging, ghost, open: dragging ? true : state.open });
 }
 
+/** Drop copies onto the pad. Returns the pad-copy ids that were replaced, so playback can stop. */
 export function dropOnPad(placed: Array<Omit<PadClip, "id">>) {
   const occupied = new Set(placed.map((clip) => `${clip.lane}:${clip.column}`));
+  const removed = state.clips.filter((clip) => occupied.has(`${clip.lane}:${clip.column}`));
+  const retired = removePadCopies(removed.map((clip) => clip.sourceClipId));
   const clips = state.clips.filter((clip) => !occupied.has(`${clip.lane}:${clip.column}`));
-  for (const clip of placed) clips.push({ ...clip, id: `pad-${nextId++}` });
+  const copies: AudioClip[] = [];
+  for (const clip of placed) {
+    const source = getClipState().clips[clip.sourceClipId];
+    if (!source) continue;
+    const copy = clonePadClip(source);
+    copies.push(copy);
+    clips.push({ ...clip, sourceClipId: copy.id, id: `pad-${nextId++}` });
+  }
+  addPadCopies(copies);
   update({ clips, dragging: false, ghost: null, open: true });
+  return retired;
 }
 
 export function cancelPadDrag() {

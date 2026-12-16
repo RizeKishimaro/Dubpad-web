@@ -64,7 +64,7 @@ export function TrackHeader({ type }: TrackHeaderProps) {
   const track = tracks[type];
   const globalLoop = audioEngine.isGlobalArrangementLoopEnabled();
   const allMuted = audioEngine.areAllTracksMuted();
-  const hasActiveClips = Object.values(clipState.clips).some(clip => clip.active);
+  const hasActiveClips = Object.values(clipState.clips).some(clip => clip.active && !clip.padCopy);
 
   const toggleGlobalLoop = () => {
     audioEngine.setGlobalArrangementLoop(!audioEngine.isGlobalArrangementLoopEnabled());

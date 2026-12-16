@@ -144,7 +144,7 @@ function selectablePieces(stem: StemName, rowElements: readonly HTMLElement[]): 
   const sections = getProjectState().completedSections;
   const pieces: SelectionPiece[] = [];
   for (const clip of Object.values(getClipState().clips)) {
-    if (!clip.active || clip.stem !== stem) continue;
+    if (!clip.active || clip.padCopy || clip.stem !== stem) continue;
     const row = rowBySection.get(clip.sectionId);
     const section = sections[clip.sectionId];
     if (row === undefined || !section) continue;

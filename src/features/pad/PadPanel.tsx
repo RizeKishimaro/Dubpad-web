@@ -2,7 +2,8 @@ import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type 
 
 import { audioEngine } from "../audio-engine/AudioEngine";
 import { ClipControls } from "../song-canvas/components/ArrangementGrid";
-import { useClipStore } from "../../stores/clip.store";
+import { useClipStore, type AudioClip } from "../../stores/clip.store";
+import { getProjectState } from "../../stores/project.store";
 import { useTransportStore } from "../../stores/transport.store";
 import {
   PAD_COLUMN,
@@ -154,16 +155,38 @@ function useKeepOpenOverFooter(open: boolean, barDrag: boolean) {
   }, [open, barDrag]);
 }
 
+function activeLeaves(id: string, clips: Readonly<Record<string, AudioClip>>): AudioClip[] {
+  const clip = clips[id];
+  if (!clip?.padCopy) return [];
+  if (clip.active) return [clip];
+  return clip.childClipIds.flatMap((childId) => activeLeaves(childId, clips));
+}
+
 function PadTile({ clip }: { clip: PadClip }) {
+  const clips = useClipStore().clips;
+  const root = clips[clip.sourceClipId];
+  if (!root) return null;
+  const leaves = activeLeaves(root.id, clips);
+  const span = Math.max(0.0001, root.endTime - root.startTime);
+  const columnLeft = PAD_STRIP + clip.column * PAD_COLUMN;
+
   return (
-    <BarFace
-      clip={clip}
-      className="pad-clip"
-      style={{
-        left: PAD_STRIP + clip.column * PAD_COLUMN + 1,
-        top: clip.lane * PAD_LANE + 1,
-      }}
-    />
+    <>
+      {leaves.map((leaf) => {
+        const offset = (leaf.startTime - root.startTime) / span;
+        const fraction = Math.max(0, (leaf.endTime - leaf.startTime) / span);
+        return (
+          <BarFace
+            key={leaf.id}
+            leaf={leaf}
+            className="pad-clip"
+            left={columnLeft + offset * PAD_COLUMN + 1}
+            top={clip.lane * PAD_LANE + 1}
+            width={Math.max(8, fraction * PAD_COLUMN - 1)}
+          />
+        );
+      })}
+    </>
   );
 }
 
@@ -232,33 +255,46 @@ function PadScrollbar({
 }
 
 function PadGhost({ clips, x, y }: { clips: CarriedClip[]; x: number; y: number }) {
+  const stored = useClipStore().clips;
   return (
     <div className="pad-ghost" style={{ left: x + 14, top: y + 14 }}>
-      {clips.map((clip) => (
-        <BarFace key={clip.sourceClipId} clip={clip} className="pad-ghost__clip" />
-      ))}
+      {clips.map((clip) => {
+        const leaf = stored[clip.sourceClipId];
+        if (!leaf) return null;
+        return (
+          <BarFace
+            key={clip.sourceClipId}
+            leaf={leaf}
+            className="pad-ghost__clip"
+            width={Math.max(44, clip.fraction * PAD_COLUMN - 1)}
+          />
+        );
+      })}
     </div>
   );
 }
 
 function BarFace({
-  clip,
+  leaf,
   className,
-  style,
+  left,
+  top,
+  width,
 }: {
-  clip: CarriedClip;
+  leaf: AudioClip;
   className: string;
-  style?: CSSProperties;
+  left?: number;
+  top?: number;
+  width: number;
 }) {
-  const source = useClipStore().clips[clip.sourceClipId];
   const transport = useTransportStore();
-  const peaks = useWaveform(clip.sectionId, clip.stem, clip.startRatio, clip.endRatio);
-  const width = Math.max(44, clip.fraction * PAD_COLUMN - 1);
+  const ratios = pieceRatios(leaf);
+  const peaks = useWaveform(leaf.sectionId, leaf.stem, ratios.startRatio, ratios.endRatio);
 
   return (
     <div
-      className={`arrangement-clip arrangement-clip--${clip.stem} ${className}`}
-      style={{ width, height: PAD_LANE - 1, ...style }}
+      className={`arrangement-clip arrangement-clip--${leaf.stem} ${className}`}
+      style={{ width, height: PAD_LANE - 1, left, top }}
     >
       {peaks.length > 0 && (
         <svg
@@ -270,9 +306,20 @@ function BarFace({
           <path d={pathFromPeaks(peaks, width, 44)} />
         </svg>
       )}
-      {source && <ClipControls clip={source} transport={transport} />}
+      <ClipControls clip={leaf} transport={transport} />
     </div>
   );
+}
+
+function pieceRatios(clip: AudioClip) {
+  const project = getProjectState();
+  const section = project.completedSections[clip.sectionId]
+    ?? project.sections.find((item) => item.id === clip.sectionId);
+  const duration = (section?.endTime ?? 0) - (section?.startTime ?? 0);
+  if (!section || duration <= 0) return { startRatio: 0, endRatio: 1 };
+  const startRatio = Math.min(1, Math.max(0, (clip.startTime - section.startTime) / duration));
+  const endRatio = Math.min(1, Math.max(startRatio, (clip.endTime - section.startTime) / duration));
+  return { startRatio, endRatio };
 }
 
 function useWaveform(sectionId: string, stem: PadClip["stem"], startRatio: number, endRatio: number) {

@@ -139,7 +139,7 @@ export function ClipControls({
 
   const handlePlay = (event: MouseEvent<HTMLButtonElement>) => {
     event.stopPropagation();
-    selectClip(clip.id);
+    if (!clip.padCopy) selectClip(clip.id);
 
     // Stop on a bar playing on its own.
     if (transport.playingClipIds.includes(clip.id)) {
@@ -172,7 +172,7 @@ export function ClipControls({
 
   const handleSplit = (event: MouseEvent<HTMLButtonElement>) => {
     event.stopPropagation();
-    selectClip(clip.id);
+    if (!clip.padCopy) selectClip(clip.id);
     splitClip(clip.id);
     dropFromBarSelection(clip.stem, [clip.id]);
     audioEngine.stopRemovedClips();
@@ -845,7 +845,7 @@ export function ArrangementGrid({
 
   const activeClips = Object.values(
     clipState.clips,
-  ).filter(clip => clip.active);
+  ).filter(clip => clip.active && !clip.padCopy);
 
   const timeline = project.masterTimeline;
   const markerGrid = project.beatMarkerGrid ?? (timeline ? {

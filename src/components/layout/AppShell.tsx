@@ -123,7 +123,7 @@ export function AppShell() {
     const persist = () => {
       const current = getProjectState();
       if (!current.backendProjectId || cancelled) return;
-      const clips = Object.values(getClipState().clips).map(({ id, stem, sectionId, sourceStartSample, sourceEndSample, startTime, endTime, parentClipId, childClipIds, splitDepth, active, loopEnabled }) => ({
+      const clips = Object.values(getClipState().clips).filter((clip) => !clip.padCopy).map(({ id, stem, sectionId, sourceStartSample, sourceEndSample, startTime, endTime, parentClipId, childClipIds, splitDepth, active, loopEnabled }) => ({
         id, stem, sectionId, sourceStartSample, sourceEndSample, startTime, endTime, parentClipId, childClipIds, splitDepth, active, loopEnabled,
       }));
       const payload = {

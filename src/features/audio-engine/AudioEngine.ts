@@ -2235,7 +2235,7 @@ class AudioEngine {
 
   async playArrangement(fromTime = 0) {
     const clips = Object.values(getClipState().clips)
-      .filter((clip) => clip.active);
+      .filter((clip) => clip.active && !clip.padCopy);
 
     if (!clips.length) return;
 
@@ -2416,7 +2416,7 @@ class AudioEngine {
     if (this.mode === "arrangement") {
       this.activeClipIds = new Set(
         Object.values(getClipState().clips)
-          .filter((clip) => clip.active)
+          .filter((clip) => clip.active && !clip.padCopy)
           .map((clip) => clip.id),
       );
     }

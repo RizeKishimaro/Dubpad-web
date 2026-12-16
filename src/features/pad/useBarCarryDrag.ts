@@ -1,5 +1,6 @@
 import { useEffect, type RefObject } from "react";
 
+import { audioEngine } from "../audio-engine/AudioEngine";
 import { getClipState } from "../../stores/clip.store";
 import { getProjectState } from "../../stores/project.store";
 import { getBarSelectionState } from "../../stores/selection.store";
@@ -124,11 +125,12 @@ export function useBarCarryDrag(scrollRef: RefObject<HTMLElement | null>) {
       const column = columnAt(event.clientX - scrollRect.left + scroll.scrollLeft);
       const lane = laneAt(event.clientY - scrollRect.top, laneCount);
       const lanes = stackLanes(active.clips.length, lane, laneCount);
-      dropOnPad(active.clips.slice(0, lanes.length).map((clip, index) => ({
+      const retired = dropOnPad(active.clips.slice(0, lanes.length).map((clip, index) => ({
         ...clip,
         lane: lanes[index],
         column,
       })));
+      for (const id of retired) audioEngine.pauseClip(id);
     };
 
     const cancel = (event: PointerEvent) => {

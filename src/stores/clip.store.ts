@@ -17,6 +17,8 @@ export type AudioClip = {
   splitDepth: number;
   active: boolean;
   loopEnabled: boolean;
+  /** A pad copy plays, cuts, and loops on its own. The song canvas never shows it. */
+  padCopy?: boolean;
 };
 
 export type ClipState = {
@@ -43,6 +45,47 @@ function updateState(partial: Partial<ClipState>) {
 
 export function getClipState() {
   return state;
+}
+
+let padCopySeq = 1;
+
+/** An independent pad bar. Same audio range as the canvas bar, different identity. */
+export function clonePadClip(source: AudioClip): AudioClip {
+  return {
+    ...source,
+    id: `pad-copy-${padCopySeq++}`,
+    padCopy: true,
+    parentClipId: null,
+    childClipIds: [],
+    active: true,
+  };
+}
+
+/** Remove pad copies and any pieces they were cut into. Returns every removed id. */
+export function removePadCopies(ids: readonly string[]): string[] {
+  const clips = { ...state.clips };
+  const removed: string[] = [];
+  const walk = (id: string) => {
+    const clip = clips[id];
+    if (!clip?.padCopy) return;
+    removed.push(id);
+    for (const childId of clip.childClipIds) walk(childId);
+    delete clips[id];
+  };
+  for (const id of ids) walk(id);
+  if (!removed.length) return removed;
+  updateState({
+    clips,
+    selectedClipId: removed.includes(state.selectedClipId ?? "") ? null : state.selectedClipId,
+  });
+  return removed;
+}
+
+export function addPadCopies(copies: readonly AudioClip[]) {
+  if (!copies.length) return;
+  const clips = { ...state.clips };
+  for (const copy of copies) clips[copy.id] = copy;
+  updateState({ clips });
 }
 
 export function subscribeClips(listener: Listener) {
@@ -209,7 +252,7 @@ export function splitClip(clipId: string): string[] {
 
   updateState({
     clips,
-    selectedClipId: leftId,
+    selectedClipId: original.padCopy ? state.selectedClipId : leftId,
   });
 
   return [leftId, rightId];
@@ -269,7 +312,7 @@ export function linkClips(clipId: string): boolean {
 
   updateState({
     clips,
-    selectedClipId: parent.id,
+    selectedClipId: parent.padCopy ? state.selectedClipId : parent.id,
   });
 
   return true;
@@ -277,7 +320,7 @@ export function linkClips(clipId: string): boolean {
 
 /** Split every currently active clip at its midpoint in one store update. */
 export function splitAllActiveClips(): number {
-  const originals = Object.values(state.clips).filter((clip) => clip.active);
+  const originals = Object.values(state.clips).filter((clip) => clip.active && !clip.padCopy);
   if (!originals.length) return 0;
   const clips = { ...state.clips };
   let splitCount = 0;
