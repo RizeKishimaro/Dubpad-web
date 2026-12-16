@@ -17,7 +17,7 @@ type PadState = {
 };
 
 let state: PadState = {
-  open: true,
+  open: false,
   dragging: false,
   clips: [],
   ghost: null,
