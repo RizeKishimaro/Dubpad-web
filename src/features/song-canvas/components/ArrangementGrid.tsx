@@ -64,7 +64,7 @@ const TRACK_LABELS: Record<TrackType, string> = {
 
 const waveformCache = new WeakMap<Float32Array, Map<string, string>>();
 
-function getWaveformPath(
+export function getWaveformPath(
   channel: Float32Array,
   width = 180,
   height = 44,
@@ -281,7 +281,7 @@ export function ClipControls({
  *
  * The position always comes from the shared global transport clock.
  */
-function ClipPlayhead({ clip, transport }: { clip: AudioClip; transport: TransportState }) {
+export function ClipPlayhead({ clip, transport }: { clip: AudioClip; transport: TransportState }) {
   const element = useRef<HTMLDivElement>(null);
   const clipWidth = useRef(0);
   // Keep the latest props available to the frame renderer without tearing down

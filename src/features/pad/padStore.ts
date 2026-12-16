@@ -88,7 +88,7 @@ export function dropOnPad(placed: Array<Omit<PadClip, "id">>) {
 }
 
 export function cancelPadDrag() {
-  update({ dragging: false, ghost: null, open: false });
+  update({ dragging: false, ghost: null });
 }
 
 export function markPadDragClick() {
