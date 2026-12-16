@@ -408,7 +408,7 @@ function getWaveformPathFromPeaks(
 /**
  * Individual waveform clip.
  */
-function SectionClip({
+export function SectionClip({
   clip,
   sectionStart,
   sectionEnd,
@@ -416,6 +416,9 @@ function SectionClip({
   sectionId,
   transport,
   selectable,
+  className,
+  style,
+  padId,
 }: {
   clip: AudioClip;
   sectionStart: number;
@@ -425,6 +428,10 @@ function SectionClip({
   transport: TransportState;
   /** Group play: Cmd/Ctrl+Click can add this bar to its stem's selection. */
   selectable: boolean;
+  className?: string;
+  style?: CSSProperties;
+  /** Set when this bar is a pad placement, so it can be dragged around the pad. */
+  padId?: string;
 }) {
   const channel = channels?.[0];
   const [serverPeaks, setServerPeaks] = useState<number[] | null>(null);
@@ -468,14 +475,12 @@ function SectionClip({
   const hasWaveform = Boolean(channel || serverPeaks?.length);
 
   const sectionDuration = sectionEnd - sectionStart;
-
-  if (sectionDuration <= 0) return null;
-
-  const leftPercent =
-    ((clip.startTime - sectionStart) / sectionDuration) * 100;
-
-  const widthPercent =
-    ((clip.endTime - clip.startTime) / sectionDuration) * 100;
+  const placed = style ?? (sectionDuration <= 0 ? null : {
+    // UI copy: 1px in from the grid line on the left, 1px short of the next one.
+    left: `calc(${((clip.startTime - sectionStart) / sectionDuration) * 100}% + 1px)`,
+    width: `calc(${((clip.endTime - clip.startTime) / sectionDuration) * 100}% - 1px)`,
+  });
+  if (!placed) return null;
 
   return (
     <div
@@ -483,8 +488,9 @@ function SectionClip({
       className={`arrangement-clip arrangement-clip--${clip.stem} ${hasWaveform ? "" : "arrangement-clip--loading"} ${clip.parentClipId
           ? "arrangement-clip--split"
           : ""
-        }`}
+        } ${className ?? ""}`}
       data-clip-id={clip.id}
+      data-pad-id={padId}
       onClickCapture={(event) => {
         if (consumePadDragClick()) {
           event.stopPropagation();
@@ -492,7 +498,7 @@ function SectionClip({
         }
         // Group play: with Cmd (Mac) or Ctrl (Windows, Linux) held, the
         // tile's buttons do nothing; the click selects the tile instead.
-        if (!selectable || !(event.target instanceof Element) ||
+        if (!selectable || clip.padCopy || !(event.target instanceof Element) ||
           !event.target.closest(".arrangement-clip__controls") ||
           barClickAction(event, isMacPlatform(readPlatform())) !== "toggle") return;
 
@@ -501,22 +507,18 @@ function SectionClip({
         toggleBarSelection(clip.stem, clip.id);
       }}
       onClick={(event) => {
-        selectClip(clip.id);
+        if (!clip.padCopy) selectClip(clip.id);
         // Group play: a plain click makes this bar or piece its stem's only
         // selection. Cmd+Click (Mac) or Ctrl+Click (Windows, Linux) adds it
         // to its stem's selection, or takes it out. Other stems keep theirs.
         // Plain clicks on the tile's buttons never reach here.
-        if (!selectable) return;
+        if (!selectable || clip.padCopy) return;
 
         const action = barClickAction(event, isMacPlatform(readPlatform()));
         if (action === "toggle") toggleBarSelection(clip.stem, clip.id);
         if (action === "select") replaceStemSelection(clip.stem, [clip.id]);
       }}
-      style={{
-        // UI copy: 1px in from the grid line on the left, 1px short of the next one.
-        left: `calc(${leftPercent}% + 1px)`,
-        width: `calc(${widthPercent}% - 1px)`,
-      }}
+      style={placed}
     >
       <ClipPlayhead clip={clip} transport={transport} />
 

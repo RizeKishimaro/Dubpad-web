@@ -58,7 +58,7 @@
   top: 1px;
   left: -44px;
   width: 44px;
-  height: var(--pad-lane-height, 360px);
+  height: calc(var(--pad-lane-height, 360px) - 1px);
   display: grid;
   grid-template-rows: repeat(var(--pad-lanes, 8), 44px);
   row-gap: 1px;

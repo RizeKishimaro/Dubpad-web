@@ -1,11 +1,13 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 
 import { audioEngine } from "../audio-engine/AudioEngine";
-import { ClipControls, ClipPlayhead, getWaveformPath } from "../song-canvas/components/ArrangementGrid";
+import { SectionClip } from "../song-canvas/components/ArrangementGrid";
 import { useClipStore, type AudioClip } from "../../stores/clip.store";
-import { getProjectState, useProjectStoreSelector, type ProjectState } from "../../stores/project.store";
+import { useProjectStore } from "../../stores/project.store";
 import { useTransportStore } from "../../stores/transport.store";
 import {
+  columnAt,
+  laneAt,
   PAD_COLUMN,
   PAD_COLUMNS,
   PAD_LANE,
@@ -13,7 +15,7 @@ import {
   PAD_STRIP,
   type CarriedClip,
 } from "./padLayout";
-import { closePad, getPadState, togglePad, usePadState, type PadClip } from "./padStore";
+import { cancelPadDrag, closePad, getPadState, markPadDragClick, movePadClip, setPadDrag, togglePad, usePadState, type PadClip } from "./padStore";
 
 import "./PadPanel.css";
 
@@ -32,6 +34,7 @@ export function PadPanel() {
   const scrollRef = useRef<HTMLDivElement>(null);
   const frame = usePadFrame(pad.open);
   useDismissPad(pad.open);
+  usePadRearrange(scrollRef, Boolean(pad.open && frame));
 
   return (
     <div
@@ -81,7 +84,7 @@ export function PadPanel() {
               style={{ width: PAD_STRIP + PAD_COLUMNS * PAD_COLUMN }}
             >
               {pad.clips.map((clip) => (
-                <PadTile key={clip.id} clip={clip} />
+                <PadTile key={clip.id} clip={clip} lifted={pad.ghost?.liftedId === clip.id} />
               ))}
             </div>
           </div>
@@ -159,6 +162,91 @@ function useDismissPad(open: boolean) {
   }, [open]);
 }
 
+const DRAG_THRESHOLD_PX = 4;
+
+/** Drag a bar that is already on the pad onto another cell. */
+function usePadRearrange(scrollRef: RefObject<HTMLDivElement | null>, enabled: boolean) {
+  useEffect(() => {
+    const scroller = scrollRef.current;
+    if (!enabled || !scroller) return;
+
+    let press: {
+      pointerId: number;
+      padId: string;
+      startX: number;
+      startY: number;
+      dragging: boolean;
+      clip: PadClip;
+    } | null = null;
+
+    const onPointerDown = (event: PointerEvent) => {
+      if (press || event.button !== 0) return;
+      if (!(event.target instanceof Element)) return;
+      const tile = event.target.closest(".pad-clip");
+      if (!(tile instanceof HTMLElement) || !scroller.contains(tile)) return;
+      const padId = tile.dataset.padId;
+      const clip = padId ? getPadState().clips.find((item) => item.id === padId) : undefined;
+      if (!clip) return;
+      press = {
+        pointerId: event.pointerId,
+        padId: clip.id,
+        startX: event.clientX,
+        startY: event.clientY,
+        dragging: false,
+        clip,
+      };
+    };
+
+    const onPointerMove = (event: PointerEvent) => {
+      if (!press || event.pointerId !== press.pointerId) return;
+      if (!press.dragging) {
+        if (Math.hypot(event.clientX - press.startX, event.clientY - press.startY) < DRAG_THRESHOLD_PX) return;
+        press.dragging = true;
+        markPadDragClick();
+      }
+      setPadDrag(true, { x: event.clientX, y: event.clientY, clips: [press.clip], liftedId: press.padId });
+    };
+
+    const finish = (event: PointerEvent) => {
+      if (!press || event.pointerId !== press.pointerId) return;
+      const active = press;
+      press = null;
+      if (!active.dragging) return;
+
+      const rect = scroller.getBoundingClientRect();
+      const inside = event.clientX >= rect.left && event.clientX <= rect.right
+        && event.clientY >= rect.top && event.clientY <= rect.bottom;
+      if (!inside) {
+        cancelPadDrag();
+        return;
+      }
+      const laneCount = Number(scroller.getAttribute("data-pad-lanes")) || undefined;
+      const column = columnAt(event.clientX - rect.left + scroller.scrollLeft);
+      const lane = laneAt(event.clientY - rect.top, laneCount);
+      const retired = movePadClip(active.padId, lane, column);
+      for (const id of retired) audioEngine.pauseClip(id);
+    };
+
+    const cancel = (event: PointerEvent) => {
+      if (!press || event.pointerId !== press.pointerId) return;
+      const wasDragging = press.dragging;
+      press = null;
+      if (wasDragging) cancelPadDrag();
+    };
+
+    scroller.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("pointermove", onPointerMove);
+    window.addEventListener("pointerup", finish);
+    window.addEventListener("pointercancel", cancel);
+    return () => {
+      scroller.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("pointerup", finish);
+      window.removeEventListener("pointercancel", cancel);
+    };
+  }, [scrollRef, enabled]);
+}
+
 function activeLeaves(id: string, clips: Readonly<Record<string, AudioClip>>): AudioClip[] {
   const clip = clips[id];
   if (!clip?.padCopy) return [];
@@ -166,10 +254,10 @@ function activeLeaves(id: string, clips: Readonly<Record<string, AudioClip>>): A
   return clip.childClipIds.flatMap((childId) => activeLeaves(childId, clips));
 }
 
-function PadTile({ clip }: { clip: PadClip }) {
+function PadTile({ clip, lifted }: { clip: PadClip; lifted: boolean }) {
   const clips = useClipStore().clips;
   const root = clips[clip.sourceClipId];
-  if (!root) return null;
+  if (!root || lifted) return null;
   const leaves = activeLeaves(root.id, clips);
   const span = Math.max(0.0001, root.endTime - root.startTime);
   const columnLeft = PAD_STRIP + clip.column * PAD_COLUMN;
@@ -180,13 +268,17 @@ function PadTile({ clip }: { clip: PadClip }) {
         const offset = (leaf.startTime - root.startTime) / span;
         const fraction = Math.max(0, (leaf.endTime - leaf.startTime) / span);
         return (
-          <BarFace
+          <CanvasBar
             key={leaf.id}
-            leaf={leaf}
+            clip={leaf}
+            padId={clip.id}
             className="pad-clip"
-            left={columnLeft + offset * PAD_COLUMN + 1}
-            top={clip.lane * PAD_LANE + 1}
-            width={Math.max(8, fraction * PAD_COLUMN - 1)}
+            style={{
+              left: columnLeft + offset * PAD_COLUMN + 1,
+              top: clip.lane * PAD_LANE + 1,
+              width: Math.max(8, fraction * PAD_COLUMN - 1),
+              height: PAD_LANE - 1,
+            }}
           />
         );
       })}
@@ -262,12 +354,11 @@ function PadGhost({ clips, x, y }: { clips: CarriedClip[]; x: number; y: number 
         const leaf = stored[clip.sourceClipId];
         if (!leaf) return null;
         return (
-          <BarFace
+          <CanvasBar
             key={clip.sourceClipId}
-            leaf={leaf}
+            clip={leaf}
             className="pad-ghost__clip"
-            width={Math.max(44, clip.fraction * PAD_COLUMN - 1)}
-            showPlayhead={false}
+            style={{ width: Math.max(44, clip.fraction * PAD_COLUMN - 1), height: PAD_LANE - 1 }}
           />
         );
       })}
@@ -275,82 +366,35 @@ function PadGhost({ clips, x, y }: { clips: CarriedClip[]; x: number; y: number 
   );
 }
 
-function BarFace({
-  leaf,
+/** The pad places the same bar the song canvas draws. */
+function CanvasBar({
+  clip,
   className,
-  left,
-  top,
-  width,
-  showPlayhead = true,
+  style,
+  padId,
 }: {
-  leaf: AudioClip;
+  clip: AudioClip;
   className: string;
-  left?: number;
-  top?: number;
-  width: number;
-  showPlayhead?: boolean;
+  style: CSSProperties;
+  padId?: string;
 }) {
   const transport = useTransportStore();
-  const section = useProjectStoreSelector(useCallback((project: ProjectState) => (
-    project.completedSections[leaf.sectionId]
-  ), [leaf.sectionId]));
-  const channel = section?.stems[leaf.stem]?.[0];
-  const peaks = useWaveform(leaf, !channel?.length);
-  const path = channel?.length
-    ? getWaveformPath(channel, 180, 44, 90, leaf.sourceStartSample, leaf.sourceEndSample)
-    : pathFromPeaks(peaks, 180, 44);
+  const project = useProjectStore();
+  const section = project.completedSections[clip.sectionId]
+    ?? project.sections.find((item) => item.id === clip.sectionId);
 
   return (
-    <div
-      className={`arrangement-clip arrangement-clip--${leaf.stem} ${className}`}
-      style={{ width, height: PAD_LANE - 1, left, top }}
-    >
-      {showPlayhead && <ClipPlayhead clip={leaf} transport={transport} />}
-      {path && (
-        <svg
-          className="arrangement-clip__waveform"
-          viewBox="0 0 180 44"
-          preserveAspectRatio="none"
-          aria-hidden="true"
-        >
-          <path d={path} />
-        </svg>
-      )}
-      <ClipControls clip={leaf} transport={transport} />
-    </div>
+    <SectionClip
+      clip={clip}
+      sectionStart={section?.startTime ?? clip.startTime}
+      sectionEnd={section?.endTime ?? clip.endTime}
+      channels={section?.stems[clip.stem]}
+      sectionId={clip.sectionId}
+      transport={transport}
+      selectable={false}
+      className={className}
+      style={style}
+      padId={padId}
+    />
   );
-}
-
-function useWaveform(clip: AudioClip, enabled: boolean) {
-  const [peaks, setPeaks] = useState<number[]>([]);
-
-  useEffect(() => {
-    if (!enabled) return;
-    let cancelled = false;
-    void audioEngine.getServerWaveformPeaks(clip.sectionId, clip.stem, 90)
-      .then((loaded) => {
-        if (cancelled || !loaded?.length) return;
-        const frames = getProjectState().completedSections[clip.sectionId]?.serverStems?.[clip.stem]?.frames ?? 0;
-        const startRatio = frames > 0 ? clip.sourceStartSample / frames : 0;
-        const endRatio = frames > 0 ? clip.sourceEndSample / frames : 1;
-        const start = Math.max(0, Math.floor(startRatio * loaded.length));
-        const end = Math.max(start + 1, Math.ceil(endRatio * loaded.length));
-        setPeaks(loaded.slice(start, end));
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, [clip.sectionId, clip.stem, clip.sourceStartSample, clip.sourceEndSample, enabled]);
-
-  return peaks;
-}
-
-function pathFromPeaks(peaks: number[], width: number, height: number) {
-  const center = height / 2;
-  return peaks.map((peak, index) => {
-    const x = (index / peaks.length) * width;
-    const amplitude = Math.max(1, Math.min(1, peak) * center * 0.9);
-    return `M ${x.toFixed(2)} ${(center - amplitude).toFixed(2)} L ${x.toFixed(2)} ${(center + amplitude).toFixed(2)}`;
-  }).join(" ");
 }

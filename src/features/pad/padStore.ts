@@ -13,7 +13,7 @@ type PadState = {
   open: boolean;
   dragging: boolean;
   clips: PadClip[];
-  ghost: { x: number; y: number; clips: CarriedClip[] } | null;
+  ghost: { x: number; y: number; clips: CarriedClip[]; liftedId?: string } | null;
 };
 
 let state: PadState = {
@@ -83,6 +83,23 @@ export function dropOnPad(placed: Array<Omit<PadClip, "id">>) {
     clips.push({ ...clip, sourceClipId: copy.id, id: `pad-${nextId++}` });
   }
   addPadCopies(copies);
+  update({ clips, dragging: false, ghost: null, open: true });
+  return retired;
+}
+
+/** Move a bar already on the pad. A bar already in the landing cell is replaced. */
+export function movePadClip(id: string, lane: number, column: number) {
+  const moving = state.clips.find((clip) => clip.id === id);
+  if (!moving) return [];
+  if (moving.lane === lane && moving.column === column) {
+    update({ dragging: false, ghost: null });
+    return [];
+  }
+  const occupied = state.clips.filter((clip) => clip.id !== id && clip.lane === lane && clip.column === column);
+  const retired = removePadCopies(occupied.map((clip) => clip.sourceClipId));
+  const clips = state.clips
+    .filter((clip) => clip.id === id || !occupied.some((item) => item.id === clip.id))
+    .map((clip) => clip.id === id ? { ...clip, lane, column } : clip);
   update({ clips, dragging: false, ghost: null, open: true });
   return retired;
 }
